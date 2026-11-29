@@ -17,6 +17,9 @@ dependencies = [
 [project.scripts]
 cineforge-youtube-mcp = "meta_facebook_mcp_publisher.youtube_mcp_server:main"
 
+[project.optional-dependencies]
+youtube-mcp = ["mcp>=2,<3"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
