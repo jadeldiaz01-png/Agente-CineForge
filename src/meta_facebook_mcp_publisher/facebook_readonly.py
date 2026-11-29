@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -9,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-_GRAPH_VERSION = re.compile(r"^v[0-9]+\\.[0-9]+$")
+_GRAPH_VERSION = re.compile(r"^v[0-9]+\.[0-9]+$")
 _PAGE_ID = re.compile(r"^[0-9]{1,32}$")
 _CURSOR = re.compile(r"^[!-~]{1,1024}$")
 _DEFAULT_FIELDS = "id,message,created_time,permalink_url,shares,comments.summary(true),reactions.summary(true)"
@@ -40,7 +42,7 @@ def load_meta_environment() -> None:
 def _graph_version() -> str:
     version = os.getenv("META_READONLY_GRAPH_VERSION", os.getenv("META_GRAPH_VERSION", "v27.0")).strip()
     if not _GRAPH_VERSION.fullmatch(version):
-        raise MetaReadOnlyError("META_GRAPH_VERSION must look like v27.0.")
+        raise MetaReadOnlyError("META_READONLY_GRAPH_VERSION must look like v27.0.")
     return version
 
 
@@ -48,11 +50,14 @@ def _configured_page() -> tuple[str, str, str]:
     load_meta_environment()
     page_id = os.getenv("META_PAGE_ID", "").strip()
     token = os.getenv("META_PAGE_ACCESS_TOKEN", "").strip()
+    app_secret = os.getenv("META_APP_SECRET", "").strip()
     if not _PAGE_ID.fullmatch(page_id):
         raise MetaReadOnlyError("META_PAGE_ID must be a numeric Page ID.")
     if not token:
         raise MetaReadOnlyError("META_PAGE_ACCESS_TOKEN is not configured.")
-    return page_id, token, _graph_version()
+    if not app_secret:
+        raise MetaReadOnlyError("META_APP_SECRET is not configured.")
+    return page_id, token, _graph_version(), app_secret
 
 
 def _default_transport(version: str, path: str, params: dict[str, str]) -> dict:
@@ -91,25 +96,30 @@ class MetaPageReadOnlyClient:
         page_access_token: str,
         graph_version: str = "v27.0",
         transport: Transport | None = None,
+        app_secret: str,
     ) -> None:
         if not _PAGE_ID.fullmatch(page_id):
             raise MetaReadOnlyError("Page ID must be numeric.")
         if not page_access_token.strip():
             raise MetaReadOnlyError("Page access token is required.")
+        if not app_secret.strip():
+            raise MetaReadOnlyError("Meta App Secret is required to sign server requests.")
         if not _GRAPH_VERSION.fullmatch(graph_version):
             raise MetaReadOnlyError("Graph API version is invalid.")
         self.page_id = page_id
-        self._token = page_access_token
+        self._token = page_access_token.strip()
+        self._app_secret = app_secret.strip()
         self.graph_version = graph_version
         self._transport = transport
 
     @classmethod
     def from_environment(cls) -> "MetaPageReadOnlyClient":
-        page_id, token, version = _configured_page()
-        return cls(page_id, token, version)
+        page_id, token, version, app_secret = _configured_page()
+        return cls(page_id, token, version, app_secret=app_secret)
 
     def _get(self, path: str, **params: str) -> dict:
-        query = {"access_token": self._token, **params}
+        proof = hmac.new(self._app_secret.encode("utf-8"), self._token.encode("utf-8"), hashlib.sha256).hexdigest()
+        query = {"access_token": self._token, "appsecret_proof": proof, **params}
         if self._transport:
             return self._transport(path, query)
         return _default_transport(self.graph_version, path, query)
