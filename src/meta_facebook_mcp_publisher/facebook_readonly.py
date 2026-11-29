@@ -10,8 +10,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 _GRAPH_VERSION = re.compile(r"^v[0-9]+\\.[0-9]+$")
-_PAGE_ID = re.compile(r"^[0-9]{5,32}$")
-_CURSOR = re.compile(r"^[A-Za-z0-9_=-]{1,512}$")
+_PAGE_ID = re.compile(r"^[0-9]{1,32}$")
+_CURSOR = re.compile(r"^[!-~]{1,1024}$")
 _DEFAULT_FIELDS = "id,message,created_time,permalink_url,shares,comments.summary(true),reactions.summary(true)"
 
 Transport = Callable[[str, dict[str, str]], dict]
@@ -38,7 +38,7 @@ def load_meta_environment() -> None:
 
 
 def _graph_version() -> str:
-    version = os.getenv("META_GRAPH_VERSION", "v27.0").strip()
+    version = os.getenv("META_READONLY_GRAPH_VERSION", os.getenv("META_GRAPH_VERSION", "v27.0")).strip()
     if not _GRAPH_VERSION.fullmatch(version):
         raise MetaReadOnlyError("META_GRAPH_VERSION must look like v27.0.")
     return version
@@ -126,11 +126,15 @@ class MetaPageReadOnlyClient:
         }
 
     def published_posts(self, limit: int = 25, cursor: str = "") -> dict:
-        if isinstance(limit, bool) or not 1 <= int(limit) <= 100:
+        try:
+            page_size = int(limit)
+        except (TypeError, ValueError):
+            raise MetaReadOnlyError("limit must be an integer between 1 and 100.") from None
+        if isinstance(limit, bool) or not 1 <= page_size <= 100:
             raise MetaReadOnlyError("limit must be between 1 and 100.")
         if cursor and not _CURSOR.fullmatch(cursor):
             raise MetaReadOnlyError("cursor has an invalid format.")
-        params = {"limit": str(int(limit)), "fields": _DEFAULT_FIELDS}
+        params = {"limit": str(page_size), "fields": _DEFAULT_FIELDS}
         if cursor:
             params["after"] = cursor
         payload = self._get(f"{self.page_id}/published_posts", **params)
