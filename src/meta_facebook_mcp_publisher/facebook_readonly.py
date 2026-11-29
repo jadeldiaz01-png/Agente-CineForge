@@ -46,7 +46,7 @@ def _graph_version() -> str:
     return version
 
 
-def _configured_page() -> tuple[str, str, str]:
+def _configured_page() -> tuple[str, str, str, str]:
     load_meta_environment()
     page_id = os.getenv("META_PAGE_ID", "").strip()
     token = os.getenv("META_PAGE_ACCESS_TOKEN", "").strip()
@@ -94,9 +94,9 @@ class MetaPageReadOnlyClient:
         self,
         page_id: str,
         page_access_token: str,
-        graph_version: str = "v27.0",
-        transport: Transport | None = None,
+        graph_version: str,
         app_secret: str,
+        transport: Transport | None = None,
     ) -> None:
         if not _PAGE_ID.fullmatch(page_id):
             raise MetaReadOnlyError("Page ID must be numeric.")
