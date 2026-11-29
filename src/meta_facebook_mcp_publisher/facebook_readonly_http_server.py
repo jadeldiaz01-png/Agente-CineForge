@@ -40,8 +40,7 @@ def _transport_security(port: int) -> TransportSecuritySettings:
         if (
             any(character.isspace() for character in value)
             or any(character in value for character in "/?#@")
-            or value == "*"
-            or ("*" in value and not value.endswith(":*"))
+            or "*" in value
         ):
             raise ValueError("FACEBOOK_MCP_HTTP_ALLOWED_HOSTS must contain exact host entries.")
     for value in origins:
