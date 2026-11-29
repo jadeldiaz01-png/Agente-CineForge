@@ -183,7 +183,7 @@ class MetaPageReadOnlyClient:
 def _count(value: object) -> int | None:
     if not isinstance(value, dict):
         return None
-    count = value.get("count")
+    count = value.get("count", value.get("total_count"))
     return count if isinstance(count, int) and not isinstance(count, bool) else None
 
 
