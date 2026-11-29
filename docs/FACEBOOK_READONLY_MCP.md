@@ -22,10 +22,11 @@ Keep credentials outside Git in a file readable only by the service account, for
 ```text
 META_PAGE_ID=<numeric Page ID>
 META_PAGE_ACCESS_TOKEN=<Page access token>
+META_APP_SECRET=<secret for the same Meta app that issued the token>
 META_READONLY_GRAPH_VERSION=v27.0
 ```
 
-The token must belong to the configured Page and be authorized to read it. Do not put tokens in chat, command history, GitHub, or request logs. The server uses only HTTPS GET calls to the fixed `graph.facebook.com` host and removes the token and the Graph API's `next` URL from tool output.
+The Page token and App Secret must belong to the same Meta app; the token must be authorized to read the configured Page. Restrict the secret file to the service account (for example, Unix mode 0600). Do not put credentials in chat, command history, GitHub, or request logs. The client signs requests with Meta's `appsecret_proof`, uses only HTTPS GET calls to the fixed `graph.facebook.com` host, and removes the token and Graph API `next` URL from tool output.
 
 ## Local MCP
 
