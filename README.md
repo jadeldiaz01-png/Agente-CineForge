@@ -146,6 +146,31 @@ require `YOUTUBE_PUBLIC_POSTING_AUDITED=true`; visibility defaults to private.
 This is a local stdio server. It does not connect itself to ChatGPT or deploy
 a remote MCP endpoint.
 
+## Facebook Page read-only MCP
+
+The Facebook MCP is a separate read-only surface with two tools:
+`facebook_page_info` and `facebook_page_published_posts`. It is bound to
+`META_PAGE_ID` and uses `META_PAGE_ACCESS_TOKEN` from a secrets file outside
+the repository. It does not expose publishing, ads, messages, or arbitrary Graph
+API requests.
+
+Run the local stdio server:
+
+```bash
+python -m meta_facebook_mcp_publisher.facebook_readonly_mcp_server
+```
+
+A separate Streamable HTTP server is available at loopback port 8767 only when
+`FACEBOOK_MCP_HTTP_ENABLED=true`. It is disabled by default. Host/Origin
+validation is not authentication: do not route a Cloudflare Tunnel to it until
+an owner-only Cloudflare Access policy has been verified.
+
+**This is not a Facebook Reels trend search.** Meta's current Page Video Reels
+edge reference disallows reading that edge, and the published-posts endpoint
+does not include Reels. This MCP returns Page posts only and makes no claim to
+identify global viral trends. Read the setup, scope, and limitations in
+[`docs/FACEBOOK_READONLY_MCP.md`](docs/FACEBOOK_READONLY_MCP.md).
+
 ## Credentials
 
 Do not commit real credentials. Add them through GitHub Actions Secrets or
