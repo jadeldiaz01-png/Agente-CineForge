@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from . import youtube_readonly as readonly
+from .youtube_approval import sealed_copy, verify_approval
 from .gates import evaluate_platform_publish_gates
 from .models import Platform, PlatformPublishRequest
 from .platform_clients import YouTubeClient
@@ -61,19 +64,22 @@ def _video_path(value: str) -> Path:
 
 def _ledger_path() -> Path:
     configured = os.getenv("YOUTUBE_LEDGER_PATH", "").strip()
-    path = Path(configured).expanduser() if configured else Path.home() / ".local/state/cineforge/youtube.sqlite3"
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        path.parent.chmod(0o700)
-    except OSError:
-        pass
+    if not configured:
+        raise ValueError("Configure a pre-created, protected YouTube approval ledger.")
+    path = Path(configured).expanduser()
+    if not path.is_absolute() or not path.is_file() or path.is_symlink():
+        raise ValueError("The protected YouTube approval ledger is unavailable.")
     return path
+
+
+def _open_ledger(**kwargs):
+    return sqlite3.connect(_ledger_path().resolve().as_uri() + "?mode=rw", uri=True, **kwargs)
 
 
 def _reserve_attempt(key: str, channel_id: str, limit: int) -> None:
     if not key.strip():
         raise ValueError("An idempotency_key is required.")
-    db = sqlite3.connect(_ledger_path(), timeout=10, isolation_level=None)
+    db = _open_ledger(timeout=10, isolation_level=None)
     try:
         db.execute("PRAGMA busy_timeout=10000")
         db.execute(
@@ -103,7 +109,7 @@ def _reserve_attempt(key: str, channel_id: str, limit: int) -> None:
 
 
 def _finish_attempt(key: str, status: str, video_id: str | None) -> None:
-    db = sqlite3.connect(_ledger_path(), timeout=10)
+    db = _open_ledger(timeout=10)
     try:
         db.execute(
             "UPDATE youtube_uploads SET status=?, video_id=? WHERE idempotency_key=?",
@@ -134,56 +140,96 @@ def upload_youtube_video(
     tags: list[str] | None = None,
     category_id: str = "22",
     idempotency_key: str = "",
+    owner_approval: dict | None = None,
+    owner_signature: str = "",
 ) -> dict:
-    """Upload an approved MP4. Uploading requires the server publish flag and explicit approval."""
-    client, channel_id, access_token = _configured_client()
+    """Stage a private upload only after signed, one-use owner authorization."""
+    _load_secret_file()
     if os.getenv("YOUTUBE_PUBLISHING_ENABLED", "").lower() not in {"1", "true", "yes", "on"}:
         raise ValueError("YOUTUBE_PUBLISHING_ENABLED is off; upload blocked.")
-    if not 1 <= len(title) <= 100:
-        raise ValueError("title must contain 1 to 100 characters.")
-    if len(description) > 5000:
-        raise ValueError("description exceeds YouTube's 5000-character limit.")
-    if privacy_status not in {"private", "unlisted", "public"}:
-        raise ValueError("privacy_status must be private, unlisted, or public.")
-    if privacy_status == "public" and os.getenv("YOUTUBE_PUBLIC_POSTING_AUDITED", "").lower() not in {"1", "true", "yes", "on"}:
-        raise ValueError("Public upload is blocked until YOUTUBE_PUBLIC_POSTING_AUDITED is enabled.")
-    path = _video_path(video_path)
-    limit = max(1, int(os.getenv("YOUTUBE_DAILY_UPLOAD_LIMIT", "6")))
-    request = PlatformPublishRequest(
-        platform=Platform.YOUTUBE,
-        video_path=path,
-        caption=description,
-        idempotency_key=idempotency_key,
-        human_approved=human_approved,
-        video_qc_passed=video_qc_passed,
-        originality_reviewed=originality_reviewed,
-        publishing_enabled=True,
-        access_token=access_token,
-        account_id=channel_id,
-        daily_limit=limit,
-        public_posting_audited=privacy_status != "public" or os.getenv("YOUTUBE_PUBLIC_POSTING_AUDITED", "").lower() in {"1", "true", "yes", "on"},
-        metadata={
-            "title": title,
-            "tags": ",".join(tags or []),
-            "category_id": category_id,
-            "privacy_status": privacy_status,
-            "made_for_kids": str(made_for_kids).lower(),
-        },
-    )
-    decision = evaluate_platform_publish_gates(request)
-    if not decision.allowed:
-        return {"ok": False, "status": "BLOCKED_BY_POLICY", "failed_gates": list(decision.failed_gates)}
-    _reserve_attempt(idempotency_key, channel_id, limit)
-    result = client.publish_video(request)
-    _finish_attempt(idempotency_key, result.status, result.remote_id)
-    return {
-        "ok": result.ok,
-        "status": result.status,
-        "channel_id": channel_id,
-        "video_id": result.remote_id,
-        "video_url": f"https://www.youtube.com/watch?v={result.remote_id}" if result.remote_id else None,
-        "error": result.error,
-    }
+    if privacy_status != "private":
+        raise ValueError("This MCP only supports private uploads. Public and unlisted uploads are blocked.")
+    if not owner_approval or not owner_signature:
+        raise ValueError("A signed owner approval is required; caller flags are not approval.")
+    if not re.fullmatch(r"[a-f0-9]{32}", idempotency_key):
+        raise ValueError("Use the exact 32-character approval ID as the idempotency key.")
+    release = os.getenv("YOUTUBE_APPROVED_RELEASE_SHA", "")
+    if not re.fullmatch(r"[a-f0-9]{40}", release):
+        raise ValueError("The reviewed staging release is not configured.")
+    if not 1 <= len(title) <= 100 or len(description) > 5000:
+        raise ValueError("Invalid title or description length.")
+    if not re.fullmatch(r"[0-9]{1,4}", category_id):
+        raise ValueError("Invalid YouTube category ID.")
+    verified_tags = [tag.strip() for tag in (tags or [])]
+    if (len(verified_tags) > 25 or any(not tag or "," in tag for tag in verified_tags)
+            or sum(map(len, verified_tags)) > 400):
+        raise ValueError("Invalid or excessive tags.")
+
+    client, channel_id, access_token = _configured_client()
+    with sealed_copy(_video_path(video_path)) as (path, digest, size):
+        expected = {"version": 1, "action": "youtube.private_upload", "release_sha": release,
+                    "approval_id": idempotency_key, "channel_id": channel_id,
+                    "video_sha256": digest, "video_bytes": size, "title": title,
+                    "description": description, "tags": verified_tags,
+                    "category_id": category_id, "privacy_status": privacy_status,
+                    "made_for_kids": made_for_kids, "video_qc_passed": video_qc_passed,
+                    "originality_reviewed": originality_reviewed}
+        verify_approval(owner_approval, owner_signature, expected,
+                        os.getenv("YOUTUBE_OWNER_APPROVAL_PUBLIC_KEY_FILE", ""))
+        # human_approved is retained for compatibility but never authorizes a write.
+        limit = 1
+        request = PlatformPublishRequest(
+            platform=Platform.YOUTUBE, video_path=path, caption=description,
+            idempotency_key=idempotency_key, human_approved=True,
+            video_qc_passed=video_qc_passed, originality_reviewed=originality_reviewed,
+            publishing_enabled=True, access_token=access_token, account_id=channel_id,
+            daily_limit=limit, public_posting_audited=privacy_status != "public",
+            metadata={"title": title, "tags": ",".join(verified_tags), "category_id": category_id,
+                      "privacy_status": privacy_status, "made_for_kids": str(made_for_kids).lower()},
+        )
+        decision = evaluate_platform_publish_gates(request)
+        if not decision.allowed:
+            return {"ok": False, "status": "BLOCKED_BY_POLICY", "failed_gates": list(decision.failed_gates)}
+        _reserve_attempt(idempotency_key, channel_id, limit)
+        result = client.publish_video(request)
+        _finish_attempt(idempotency_key, result.status, result.remote_id)
+        return {
+            "ok": result.ok, "status": result.status, "channel_id": channel_id,
+            "video_id": result.remote_id,
+            "video_url": f"https://www.youtube.com/watch?v={result.remote_id}" if result.remote_id else None,
+            "error": result.error,
+        }
+
+
+def _read_channel() -> str:
+    _load_secret_file()
+    if os.getenv("YOUTUBE_EXTRA_READ_TOOLS_ENABLED", "").lower() not in {"1", "true", "yes", "on"}:
+        raise ValueError("Extended YouTube read tools are disabled.")
+    return os.getenv("YOUTUBE_CHANNEL_ID", "").strip()
+
+
+@server.tool()
+def youtube_analytics(start_date: str, end_date: str) -> dict:
+    """Read non-monetary statistics for the verified channel; dates are YYYY-MM-DD."""
+    return readonly.analytics(_read_channel(), start_date, end_date)
+
+
+@server.tool()
+def youtube_popular_videos(region: str = "DO", limit: int = 10) -> dict:
+    """Read the regional YouTube mostPopular chart, not a universal trends feed."""
+    return readonly.trends(_read_channel(), region, limit)
+
+
+@server.tool()
+def youtube_list_comments(video_id: str, limit: int = 10) -> dict:
+    """List public comment threads on a video owned by the verified channel."""
+    return readonly.comments(_read_channel(), video_id, limit)
+
+
+@server.tool()
+def youtube_list_playlists(limit: int = 10) -> dict:
+    """List playlists owned by the verified channel without changing them."""
+    return readonly.playlists(_read_channel(), limit)
 
 
 def main() -> None:
