@@ -7,6 +7,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from . import youtube_readonly as readonly
 from .gates import evaluate_platform_publish_gates
 from .models import Platform, PlatformPublishRequest
 from .platform_clients import YouTubeClient
@@ -184,6 +185,37 @@ def upload_youtube_video(
         "video_url": f"https://www.youtube.com/watch?v={result.remote_id}" if result.remote_id else None,
         "error": result.error,
     }
+
+
+def _read_channel() -> str:
+    _load_secret_file()
+    if os.getenv("YOUTUBE_EXTRA_READ_TOOLS_ENABLED", "").lower() not in {"1", "true", "yes", "on"}:
+        raise ValueError("Extended YouTube read tools are disabled.")
+    return os.getenv("YOUTUBE_CHANNEL_ID", "").strip()
+
+
+@server.tool()
+def youtube_analytics(start_date: str, end_date: str) -> dict:
+    """Read non-monetary statistics for the verified channel; dates are YYYY-MM-DD."""
+    return readonly.analytics(_read_channel(), start_date, end_date)
+
+
+@server.tool()
+def youtube_popular_videos(region: str = "DO", limit: int = 10) -> dict:
+    """Read the regional YouTube mostPopular chart, not a universal trends feed."""
+    return readonly.trends(_read_channel(), region, limit)
+
+
+@server.tool()
+def youtube_list_comments(video_id: str, limit: int = 10) -> dict:
+    """List public comment threads on a video owned by the verified channel."""
+    return readonly.comments(_read_channel(), video_id, limit)
+
+
+@server.tool()
+def youtube_list_playlists(limit: int = 10) -> dict:
+    """List playlists owned by the verified channel without changing them."""
+    return readonly.playlists(_read_channel(), limit)
 
 
 def main() -> None:
