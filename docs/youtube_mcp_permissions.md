@@ -18,15 +18,32 @@ The private MCP endpoint and ChatGPT connector tool catalog must be updated
 and checked separately against the exact reviewed staging SHA. Passing unit
 tests with simulated API responses does not certify live OAuth or Analytics.
 
-Do not expose publish or editorial mutations as part of this read rollout.
-The existing upload code defaults to private and is not deployed here. A
-caller-supplied human_approved Boolean is not proof of owner approval.
-Before exposing write tools, require separate OAuth, channel ownership,
-approval issued out of band and bound to action and inputs, one-time use,
-rate limits and audit receipts. For publish, test a single private upload
-first and validate provider eligibility for public posting. Add reply or
-playlist-item changes only after ownership, exact-target confirmation and
-the same controls. No delete or bulk moderation in this phase.
+The read rollout does not expose editorial mutations. The upload tool has a
+separate, private-only staging guard; keep YOUTUBE_PUBLISHING_ENABLED off
+until a separate, exact-video staging approval. The existing caller Boolean
+human_approved is not accepted as evidence. The signed approval must match
+the checked channel, release SHA, immutable copy bytes and SHA-256, title,
+description, tag list, category, kids flag, QC and originality flags. It
+expires after at most ten minutes, and its random 32-hex approval ID is also
+the atomic, one-use idempotency key. One attempt (including unknown outcome)
+is allowed per rolling 24 hours in this staging lane. Do not reset the
+ledger or retry an uncertain upload until it has been reconciled.
+
+Configure an out-of-band owner approver separate from MCP callers. Keep the
+Ed25519 signing key away from the MCP process. The verifier reads only an
+administrator-installed public PEM via YOUTUBE_OWNER_APPROVAL_PUBLIC_KEY_FILE,
+pins YOUTUBE_APPROVED_RELEASE_SHA, and will not create or replace a missing
+YOUTUBE_LEDGER_PATH. Before activation, initialize and protect a single
+persistent ledger per staging channel and verify it survives restarts.
+The signer must sign the canonical JSON bytes (sort_keys, ASCII serialization,
+no extra separators or whitespace) with a reviewed action and exact visible
+metadata. It must issue integer issued_at and expires_at UTC epoch seconds
+and provide the standard base64 Ed25519 signature in owner_signature. Do not
+allow MCP callers or untrusted file content to control the approver or ledger.
+
+No public or unlisted posting is supported by this MCP draft, even if legacy
+flags are set. Replying, moderating, deleting comments or changing lists is
+outside the read rollout and needs a separate scope and approval mechanism.
 
 Documentation:
 - https://developers.google.com/youtube/analytics/reference/reports/query
