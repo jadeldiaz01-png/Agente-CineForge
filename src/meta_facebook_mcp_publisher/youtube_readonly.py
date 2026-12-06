@@ -35,15 +35,29 @@ def _safe(call):
         raise RuntimeError("YouTube read failed. Check OAuth consent, API access, and quota.") from None
 
 
-def _data(channel_id: str):
+def _checked_channel(channel_id: str, *, with_title: bool = False):
     if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel_id):
         raise ValueError("Configure the expected YouTube channel ID.")
     data = _service("youtube", "v3")
-    items = _safe(data.channels().list(part="id", mine=True, maxResults=2,
-                                       fields="nextPageToken,items(id)"))
-    if items.get("nextPageToken") or [x.get("id") for x in items.get("items", [])] != [channel_id]:
+    part, projection = ("id,snippet", "id,snippet(title)") if with_title else ("id", "id")
+    result = _safe(data.channels().list(part=part, mine=True, maxResults=2,
+                                        fields=f"nextPageToken,items({projection})"))
+    items = result.get("items", [])
+    if result.get("nextPageToken") or [x.get("id") for x in items] != [channel_id]:
         raise ValueError("The authorized YouTube channel does not match the configured channel.")
-    return data
+    return data, items[0]
+
+
+def _data(channel_id: str):
+    return _checked_channel(channel_id)[0]
+
+
+def channel_info(channel_id: str) -> dict:
+    _, item = _checked_channel(channel_id, with_title=True)
+    title = item.get("snippet", {}).get("title")
+    if not isinstance(title, str) or not title:
+        raise RuntimeError("YouTube did not return a channel title.")
+    return {"channel_id": channel_id, "title": title}
 
 
 def _limit(value: int) -> int:

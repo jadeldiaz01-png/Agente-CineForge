@@ -50,3 +50,32 @@ Documentation:
 - https://developers.google.com/youtube/data/reference/rest/v3/videos/list
 - https://developers.google.com/youtube/data/reference/rest/v3/commentThreads/list
 - https://developers.google.com/youtube/data/reference/rest/v3/playlists/list
+
+
+## Protected production read origin (candidate)
+
+Use `python -m meta_facebook_mcp_publisher.youtube_remote_access` behind the existing
+Cloudflare Access application (loopback 8765). Never tunnel the generic MCP server.
+The origin continues to validate the signed Access assertion, application audience
+and owner identity for each HTTP request. The default catalog has only channel
+info. With `YOUTUBE_EXTRA_READ_TOOLS_ENABLED=true`, the catalog has exactly five
+read tools and channel info uses the dedicated read grant. There is no upload or
+publish tool in either catalog, regardless of inherited publish flags.
+
+Rollout checklist (no deploy or consent implied):
+
+1. Use a **separate** OAuth grant with exactly `youtube.readonly` and
+   `yt-analytics.readonly` and enable YouTube Data API v3 and YouTube Analytics
+   API in its Google Cloud project. Verify refresh, exact scopes and exact
+   channel before switching the production process. Do not use a write grant
+   or place a credential in Git.
+2. Prepare an isolated release and protected secret file; retain the original
+   service configuration and version for rollback. Keep the Access policy and
+   tunnel untouched. Verify the newly reviewed release SHA and CI before promotion.
+3. Verify the origin rejects requests without an Access assertion. With the
+   actual owner-authenticated connector, verify the five-tool allowlist, expected
+   channel, Analytics, a regional popularity sample, comments where an owned
+   video with comments is available, and playlists. Do not interpret a public
+   chart as proof of Shorts virality.
+4. Roll back if the origin, Cloudflare authentication, channel or required
+   reads fail. Leave comments and playlists read-only and private upload isolated.
