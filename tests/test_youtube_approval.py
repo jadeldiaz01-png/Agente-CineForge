@@ -32,6 +32,7 @@ def attempt(monkeypatch, tmp_path):
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(mcp, "_load_secret_file", lambda: None)
     service = Mock()
+    service.verify_private_upload.return_value = True
     def pretend_upload(req):
         assert req.video_path != a
         assert req.video_path.read_bytes() == b"synthetic-video-fixture"
@@ -111,3 +112,48 @@ def test_wrong_signer_rejected(attempt):
     with pytest.raises(ValueError,match="does not match"):
         mcp.upload_youtube_video(**opts,owner_approval=doc,owner_signature=base64.b64encode(fake).decode("ascii"))
     client.publish_video.assert_not_called()
+
+
+def test_unverified_privacy_blocks_next_approval(attempt):
+    import sqlite3
+
+    opts, doc, _, service, path = attempt
+    service.verify_private_upload.return_value = False
+    result = invoke(attempt)
+    assert result["status"] == "UNKNOWN" and result["video_id"] == "d"*11
+    assert result["video_url"] is None
+    with sqlite3.connect(path.parent / "local.db") as db:
+        db.execute("UPDATE youtube_uploads SET created_at = '2000-01-01T00:00:00+00:00'")
+    opts["idempotency_key"] = doc["approval_id"] = "e"*32
+    with pytest.raises(ValueError, match="outcome is unresolved"):
+        invoke(attempt)
+    service.publish_video.assert_called_once()
+
+
+def test_readback_error_is_sanitized_and_not_retried(attempt):
+    service = attempt[3]
+    service.verify_private_upload.side_effect = RuntimeError("DO_NOT_LOG_PROVIDER_SECRET")
+    result = invoke(attempt)
+    assert result["status"] == "UNKNOWN"
+    assert "DO_NOT_LOG" not in str(result)
+    service.publish_video.assert_called_once()
+    service.verify_private_upload.assert_called_once()
+
+
+@pytest.mark.parametrize("privacy,publish_at,channel,expected", [
+    ("private", None, CHAN, True),
+    ("public", None, CHAN, False),
+    ("unlisted", None, CHAN, False),
+    ("private", "2027-01-01T00:00:00Z", CHAN, False),
+    ("private", None, "UC"+"b"*22, False),
+])
+def test_strict_readback_requires_exact_channel_and_private_unscheduled(monkeypatch, privacy, publish_at, channel, expected):
+    client = mcp.YouTubeClient()
+    mock = Mock()
+    body = {"items":[{"id":"d"*11,"snippet":{"channelId":channel},"status":{"privacyStatus":privacy}}]}
+    if publish_at:
+        body["items"][0]["status"]["publishAt"] = publish_at
+    mock.videos.return_value.list.return_value.execute.return_value = body
+    monkeypatch.setattr(client, "_service", lambda token: mock)
+    assert client.verify_private_upload("fixture-token",CHAN,"d"*11) is expected
+    mock.videos.return_value.list.return_value.execute.assert_called_once_with(num_retries=0)

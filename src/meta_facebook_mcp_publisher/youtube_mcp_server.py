@@ -91,6 +91,13 @@ def _reserve_attempt(key: str, channel_id: str, limit: int) -> None:
         if db.execute("SELECT 1 FROM youtube_uploads WHERE idempotency_key=?", (key,)).fetchone():
             db.rollback()
             raise ValueError("This idempotency_key was already used; reconcile the prior attempt before retrying.")
+        if db.execute(
+            "SELECT 1 FROM youtube_uploads WHERE channel_id=? "
+            "AND status IN ('IN_PROGRESS', 'UNKNOWN') LIMIT 1",
+            (channel_id,),
+        ).fetchone():
+            db.rollback()
+            raise ValueError("A prior upload outcome is unresolved for this channel; reconcile before uploading.")
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
         count = db.execute(
             "SELECT COUNT(*) FROM youtube_uploads WHERE channel_id=? AND created_at>=?",
@@ -192,13 +199,25 @@ def upload_youtube_video(
             return {"ok": False, "status": "BLOCKED_BY_POLICY", "failed_gates": list(decision.failed_gates)}
         _reserve_attempt(idempotency_key, channel_id, limit)
         result = client.publish_video(request)
-        _finish_attempt(idempotency_key, result.status, result.remote_id)
-        return {
-            "ok": result.ok, "status": result.status, "channel_id": channel_id,
-            "video_id": result.remote_id,
-            "video_url": f"https://www.youtube.com/watch?v={result.remote_id}" if result.remote_id else None,
-            "error": result.error,
-        }
+        remote_id = result.remote_id
+        if not isinstance(remote_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", remote_id):
+            remote_id = None
+        verified = False
+        if result.ok is True and result.status == "CONFIRMED" and remote_id:
+            try:
+                verified = client.verify_private_upload(access_token, channel_id, remote_id) is True
+            except Exception:
+                # The upload may already exist. Never retry or expose provider errors.
+                verified = False
+        if verified:
+            _finish_attempt(idempotency_key, "CONFIRMED", remote_id)
+            return {"ok": True, "status": "CONFIRMED", "channel_id": channel_id,
+                    "video_id": remote_id, "video_url": f"https://www.youtube.com/watch?v={remote_id}",
+                    "error": None}
+        _finish_attempt(idempotency_key, "UNKNOWN", remote_id)
+        return {"ok": False, "status": "UNKNOWN", "channel_id": channel_id,
+                "video_id": remote_id, "video_url": None,
+                "error": "YOUTUBE_PRIVATE_READBACK_NOT_VERIFIED"}
 
 
 def _read_channel() -> str:

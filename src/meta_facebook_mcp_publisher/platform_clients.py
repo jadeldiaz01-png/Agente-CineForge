@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Callable
 from urllib import request as urlrequest
 
@@ -72,6 +73,23 @@ class YouTubeClient:
             raise ValueError("The authorized Google account does not match YOUTUBE_CHANNEL_ID.")
         snippet = items[0].get("snippet", {})
         return {"channel_id": items[0]["id"], "title": snippet.get("title", "")}
+
+    def verify_private_upload(self, access_token: str, expected_channel_id: str, video_id: str) -> bool:
+        """Read the exact video after insertion; a response ID is not proof of privacy."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            return False
+        response = self._service(access_token).videos().list(
+            part="snippet,status", id=video_id,
+            fields="nextPageToken,items(id,snippet(channelId),status(privacyStatus,publishAt))",
+        ).execute(num_retries=0)
+        items = response.get("items", [])
+        if response.get("nextPageToken") or not isinstance(items, list) or len(items) != 1:
+            return False
+        item = items[0]
+        return (item.get("id") == video_id
+                and item.get("snippet", {}).get("channelId") == expected_channel_id
+                and item.get("status", {}).get("privacyStatus") == "private"
+                and not item.get("status", {}).get("publishAt"))
 
     def publish_video(self, request: PlatformPublishRequest) -> PublishResult:
         decision = evaluate_platform_publish_gates(request)
