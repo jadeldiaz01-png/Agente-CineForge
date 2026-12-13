@@ -6,9 +6,11 @@ from types import SimpleNamespace
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-
 from meta_facebook_mcp_publisher.youtube_remote_access import (
-    AccessConfig, AccessGate, AccessVerifier, PUBLIC_HOST,
+    PUBLIC_HOST,
+    AccessConfig,
+    AccessGate,
+    AccessVerifier,
 )
 
 ISSUER = "https://example.cloudflareaccess.com"
@@ -21,7 +23,9 @@ def keys():
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     verifier = AccessVerifier(AccessConfig(ISSUER, AUD, EMAIL))
-    verifier.keys = SimpleNamespace(get_signing_key_from_jwt=lambda _: SimpleNamespace(key=private.public_key()))
+    verifier.keys = SimpleNamespace(
+        get_signing_key_from_jwt=lambda _: SimpleNamespace(key=private.public_key())
+    )
     return private, other, verifier
 
 
@@ -74,7 +78,7 @@ def test_config(monkeypatch):
         AccessConfig.from_env()
 
 
-def request(headers, method="POST", path="/mcp", verifier=lambda token: token == "valid"):
+def request(headers, method="POST", path="/mcp", verifier=lambda assertion: assertion == "valid"):
     forwarded = []
     sent = []
 
@@ -124,24 +128,26 @@ def test_unknown_route_and_method():
 
 @pytest.mark.parametrize("expanded", [False, True])
 def test_real_mcp_asgi_read_only(monkeypatch, expanded):
-    from starlette.testclient import TestClient
-    from meta_facebook_mcp_publisher import youtube_mcp_server, youtube_readonly
+    from meta_facebook_mcp_publisher import youtube_readonly
     from meta_facebook_mcp_publisher.youtube_remote_access import build_app
+    from starlette.testclient import TestClient
 
-    def youtube_channel_info() -> dict:
-        return {"channel_id": "fixture-channel", "title": "Fixture"}
+    def youtube_channel_info(channel_id) -> dict:
+        return {"channel_id": channel_id, "title": "Fixture"}
 
-    monkeypatch.setattr(youtube_mcp_server, "youtube_channel_info", youtube_channel_info)
-    monkeypatch.setattr(AccessVerifier, "__call__", lambda self, token: token == "verified-test-token")
+    monkeypatch.setattr(
+        AccessVerifier, "__call__", lambda self, assertion: assertion == "verified-test-token"
+    )
     monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", ISSUER)
     monkeypatch.setenv("CF_ACCESS_AUD", AUD)
     monkeypatch.setenv("CF_ACCESS_OWNER_EMAIL", EMAIL)
     monkeypatch.setenv("YOUTUBE_EXTRA_READ_TOOLS_ENABLED", str(expanded).lower())
+    monkeypatch.setenv("YOUTUBE_REMOTE_UPLOAD_ENABLED", "false")
     monkeypatch.setenv("YOUTUBE_CHANNEL_ID", "UC" + "z" * 22)
     monkeypatch.setenv("YOUTUBE_PUBLISHING_ENABLED", "true")
     for suffix in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"):
         monkeypatch.setenv("YOUTUBE_READ_OAUTH_" + suffix, "fake-fixture")
-    monkeypatch.setattr(youtube_readonly, "channel_info", lambda channel_id: youtube_channel_info())
+    monkeypatch.setattr(youtube_readonly, "channel_info", youtube_channel_info)
     monkeypatch.setattr(youtube_readonly, "trends", lambda channel_id, region, limit:
                         {"channel_id": channel_id, "region": region, "limit": limit})
     headers = {"Accept": "application/json, text/event-stream",
@@ -154,7 +160,8 @@ def test_real_mcp_asgi_read_only(monkeypatch, expanded):
     with TestClient(build_app(), base_url="https://" + PUBLIC_HOST) as client:
         init = message("initialize", {"protocolVersion": "2025-03-26",
                        "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
-        assert client.post("/mcp", json=init, headers={"Accept": headers["Accept"]}).status_code == 401
+        no_auth = client.post("/mcp", json=init, headers={"Accept": headers["Accept"]})
+        assert no_auth.status_code == 401
         response = client.post("/mcp", json=init, headers=headers)
         assert response.status_code == 200
         assert response.json()["result"]["serverInfo"]["name"] == "cineforge-youtube-remote"
@@ -163,13 +170,21 @@ def test_real_mcp_asgi_read_only(monkeypatch, expanded):
         tools = response.json()["result"]["tools"]
         expected = {"youtube_channel_info"}
         if expanded:
-            expected |= {"youtube_analytics", "youtube_popular_videos", "youtube_list_comments", "youtube_list_playlists"}
+            expected |= {
+                "youtube_analytics", "youtube_popular_videos",
+                "youtube_list_comments", "youtube_list_playlists",
+            }
         assert {t["name"] for t in tools} == expected
-        assert all(t["annotations"]["readOnlyHint"] and not t["annotations"]["destructiveHint"] for t in tools)
+        assert all(
+            t["annotations"]["readOnlyHint"] and not t["annotations"]["destructiveHint"]
+            for t in tools
+        )
         assert client.post("/mcp", json=message("tools/list"),
                            headers={"Accept": headers["Accept"]}).status_code == 401
         if expanded:
-            trends = message("tools/call", {"name": "youtube_popular_videos", "arguments": {"region": "DO", "limit": 3}})
+            trends = message("tools/call", {
+                "name": "youtube_popular_videos", "arguments": {"region": "DO", "limit": 3}
+            })
             assert client.post("/mcp", json=trends,
                                headers={"Accept": headers["Accept"]}).status_code == 401
             result = client.post("/mcp", json=trends, headers=headers).json()["result"]
@@ -178,13 +193,99 @@ def test_real_mcp_asgi_read_only(monkeypatch, expanded):
             if data is None:
                 data = json.loads(result["content"][0]["text"])
             assert data == {"channel_id": "UC" + "z" * 22, "region": "DO", "limit": 3}
-        response = client.post("/mcp", json=message("tools/call", {"name": "youtube_channel_info", "arguments": {}}), headers=headers)
+        channel_info = message("tools/call", {
+            "name": "youtube_channel_info", "arguments": {}
+        })
+        response = client.post("/mcp", json=channel_info, headers=headers)
         assert response.status_code == 200
         assert not response.json()["result"].get("isError", False)
-        assert "fixture-channel" in str(response.json()["result"])
-        response = client.post("/mcp", json=message("tools/call", {"name": "upload_youtube_video", "arguments": {}}), headers=headers)
+        assert "UC" + "z" * 22 in str(response.json()["result"])
+        upload = message("tools/call", {"name": "upload_youtube_video", "arguments": {}})
+        response = client.post("/mcp", json=upload, headers=headers)
         assert response.status_code == 200
         assert response.json().get("error") or response.json()["result"].get("isError")
+
+
+def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from meta_facebook_mcp_publisher import youtube_mcp_server, youtube_readonly
+    from meta_facebook_mcp_publisher.youtube_remote_access import build_app
+    from starlette.testclient import TestClient
+
+    channel = "UC" + "z" * 22
+    monkeypatch.setattr(
+        AccessVerifier, "__call__", lambda self, assertion: assertion == "verified-test-token"
+    )
+    monkeypatch.setattr(youtube_mcp_server, "_load_secret_file", lambda: None)
+    monkeypatch.setattr(youtube_mcp_server, "_configured_client", lambda: (object(), channel, ""))
+    monkeypatch.setattr(
+        youtube_readonly, "channel_info", lambda channel_id: {"channel_id": channel_id}
+    )
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", ISSUER)
+    monkeypatch.setenv("CF_ACCESS_AUD", AUD)
+    monkeypatch.setenv("CF_ACCESS_OWNER_EMAIL", EMAIL)
+    monkeypatch.setenv("YOUTUBE_CHANNEL_ID", channel)
+    monkeypatch.setenv("YOUTUBE_EXTRA_READ_TOOLS_ENABLED", "false")
+    monkeypatch.setenv("YOUTUBE_REMOTE_UPLOAD_ENABLED", "true")
+    monkeypatch.setenv("YOUTUBE_PUBLISHING_ENABLED", "true")
+    for suffix in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"):
+        monkeypatch.setenv("YOUTUBE_READ_OAUTH_" + suffix, "fixture-read-" + suffix)
+    monkeypatch.setenv("YOUTUBE_OAUTH_CLIENT_ID", "fixture-client")
+    monkeypatch.setenv("YOUTUBE_OAUTH_CLIENT_SECRET", "fixture-secret")
+    monkeypatch.setenv("YOUTUBE_OAUTH_REFRESH_TOKEN", "fixture-refresh")
+    monkeypatch.setenv("YOUTUBE_APPROVED_RELEASE_SHA", "a" * 40)
+    monkeypatch.setenv("CINEFORGE_RELEASE_SHA", "a" * 40)
+    public_key = tmp_path / "owner.pem"
+    private = Ed25519PrivateKey.generate()
+    public_key.write_bytes(
+        private.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    monkeypatch.setenv("YOUTUBE_OWNER_APPROVAL_PUBLIC_KEY_FILE", str(public_key))
+    monkeypatch.setenv("YOUTUBE_ALLOWED_VIDEO_DIR", str(tmp_path))
+    ledger = tmp_path / "ledger.db"
+    ledger.touch()
+    monkeypatch.setenv("YOUTUBE_LEDGER_PATH", str(ledger))
+
+    headers = {"Accept": "application/json, text/event-stream",
+               "Cf-Access-Jwt-Assertion": "verified-test-token",
+               "MCP-Protocol-Version": "2025-03-26"}
+    def message(method, params=None):
+        return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+
+    with TestClient(build_app(), base_url="https://" + PUBLIC_HOST) as client:
+        init = message("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                      "clientInfo": {"name": "test", "version": "1"}})
+        assert client.post("/mcp", json=init, headers=headers).status_code == 200
+        tool_list = client.post("/mcp", json=message("tools/list"), headers=headers)
+        tools = tool_list.json()["result"]["tools"]
+        upload = next(tool for tool in tools if tool["name"] == "upload_youtube_video")
+        assert upload["annotations"]["readOnlyHint"] is False
+        assert upload["annotations"]["destructiveHint"] is True
+        blocked = message("tools/call", {"name": "upload_youtube_video", "arguments": {
+            "video_path": "clip.mp4", "title": "Reviewed", "description": "Draft",
+            "made_for_kids": False, "video_qc_passed": True, "originality_reviewed": True,
+            "idempotency_key": "a" * 32}})
+        result = client.post("/mcp", json=blocked, headers=headers).json()["result"]
+        assert result["isError"] is True
+        assert "signed owner approval" in str(result)
+
+
+def test_remote_upload_enablement_fails_closed(monkeypatch, tmp_path):
+    from meta_facebook_mcp_publisher.youtube_remote_access import build_app
+
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", ISSUER)
+    monkeypatch.setenv("CF_ACCESS_AUD", AUD)
+    monkeypatch.setenv("CF_ACCESS_OWNER_EMAIL", EMAIL)
+    monkeypatch.setenv("YOUTUBE_CHANNEL_ID", "UC" + "z" * 22)
+    monkeypatch.setenv("YOUTUBE_REMOTE_UPLOAD_ENABLED", "true")
+    monkeypatch.setenv("YOUTUBE_PUBLISHING_ENABLED", "true")
+    monkeypatch.setenv("YOUTUBE_APPROVED_RELEASE_SHA", "a" * 40)
+    monkeypatch.setenv("CINEFORGE_RELEASE_SHA", "a" * 40)
+    monkeypatch.setenv("YOUTUBE_ALLOWED_VIDEO_DIR", str(tmp_path))
+    monkeypatch.delenv("YOUTUBE_OAUTH_REFRESH_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="dedicated YouTube upload OAuth"):
+        build_app()
 
 
 def test_expanded_origin_requires_dedicated_credentials(monkeypatch):
