@@ -51,12 +51,16 @@ class Stub:
 
 
 @pytest.fixture
-def fixture(tmp_path):
+def fixture(tmp_path, monkeypatch):
     uploads = tmp_path / "uploads.db"
     publications = tmp_path / "publish.db"
     with sqlite3.connect(uploads) as db:
         db.execute("CREATE TABLE youtube_uploads(idempotency_key TEXT PRIMARY KEY, channel_id, video_id, status)")
-        db.execute("INSERT INTO youtube_uploads VALUES (?, ?, ?, 'CONFIRMED')", ("b" * 32, CH, VID))
+        db.execute("INSERT INTO youtube_uploads VALUES (?, ?, ?, 'IN_PROGRESS')", ("b" * 32, CH, VID))
+    from meta_facebook_mcp_publisher.youtube_mcp_server import _finish_attempt
+
+    monkeypatch.setenv("YOUTUBE_LEDGER_PATH", str(uploads))
+    _finish_attempt("b" * 32, "CONFIRMED", VID, verified_release="2" * 40)
     with sqlite3.connect(publications) as db:
         db.execute("CREATE TABLE youtube_publications(approval_id TEXT PRIMARY KEY, channel_id TEXT, "
                    "video_id TEXT UNIQUE, attempted_at INTEGER, state TEXT)")
@@ -188,3 +192,56 @@ def test_daily_limit_covers_other_video_ids(fixture):
         db.execute("UPDATE youtube_publications SET state='CONFIRMED'")
     with pytest.raises(ValueError, match="daily limit"):
         mod._reserve(ledger, "4"*32, CH, "d"*11, now)
+
+@pytest.mark.parametrize("mutation", [
+    "DROP TABLE youtube_private_readbacks",
+    "DELETE FROM youtube_private_readbacks",
+    "UPDATE youtube_private_readbacks SET channel_id='wrong'",
+    "UPDATE youtube_private_readbacks SET video_id='wrong'",
+    "UPDATE youtube_private_readbacks SET upload_release_sha='wrong'",
+])
+def test_legacy_or_inconsistent_private_receipt_has_no_public_authority(fixture, mutation):
+    api, run, _, _, uploads = fixture
+    with sqlite3.connect(uploads) as db:
+        db.execute(mutation)
+    with pytest.raises(ValueError, match="no confirmed private readback receipt"):
+        run()
+    assert api.calls == []
+
+
+def test_changed_upload_release_requires_new_approval(fixture):
+    api, run, _, _, uploads = fixture
+    with sqlite3.connect(uploads) as db:
+        db.execute("UPDATE youtube_private_readbacks SET upload_release_sha=?", ("3" * 40,))
+    with pytest.raises(ValueError, match="changed after review"):
+        run()
+    assert writes(api) == []
+
+
+def test_publication_preserves_audience_and_synthetic_disclosure(fixture, monkeypatch):
+    from meta_facebook_mcp_publisher.youtube_publication import _snapshot
+
+    api, _, _, _, _ = fixture
+    video = api.video(VID)
+    video["status"].update(selfDeclaredMadeForKids=False, containsSyntheticMedia=True)
+    _, details = _snapshot(video, CH, VID, "private")
+    assert details["status"]["selfDeclaredMadeForKids"] is False
+    assert details["status"]["containsSyntheticMedia"] is True
+    video["status"]["containsSyntheticMedia"] = "false"
+    with pytest.raises(ValueError, match="cannot be safely preserved"):
+        _snapshot(video, CH, VID, "private")
+
+
+def test_receipt_collision_rolls_back_upload_confirmation(fixture):
+    from meta_facebook_mcp_publisher.youtube_mcp_server import _finish_attempt
+
+    _, _, _, _, uploads = fixture
+    with sqlite3.connect(uploads) as db:
+        db.execute("INSERT INTO youtube_uploads VALUES (?, ?, ?, 'IN_PROGRESS')",
+                   ("e" * 32, CH, None))
+    with pytest.raises(sqlite3.IntegrityError):
+        _finish_attempt("e" * 32, "CONFIRMED", VID, verified_release="2" * 40)
+    with sqlite3.connect(uploads) as db:
+        assert db.execute(
+            "SELECT status, video_id FROM youtube_uploads WHERE idempotency_key=?", ("e" * 32,)
+        ).fetchone() == ("IN_PROGRESS", None)

@@ -233,3 +233,12 @@ def test_remote_mcp_only_confirms_verified_private_upload(attempt, monkeypatch, 
     writer.verify_private_upload.assert_called_once_with("offline-only", CHAN, "d" * 11)
     with sqlite3.connect(video.parent / "local.db") as db:
         assert db.execute("SELECT status FROM youtube_uploads").fetchall() == [(status,)]
+        if visible_as_private:
+            assert db.execute(
+                "SELECT idempotency_key, channel_id, video_id, upload_release_sha "
+                "FROM youtube_private_readbacks"
+            ).fetchall() == [(ID, CHAN, "d" * 11, SHA)]
+        else:
+            assert db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='youtube_private_readbacks'"
+            ).fetchone() is None

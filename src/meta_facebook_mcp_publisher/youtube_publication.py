@@ -98,6 +98,11 @@ def _snapshot(raw: dict, channel_id: str, video_id: str, visibility: str):
     if not isinstance(tags, list) or not all(isinstance(x, str) for x in tags):
         raise ValueError("Video tags are not verifiable.")
     settings = {k: status[k] for k in ("license", "embeddable", "publicStatsViewable")}
+    for field in ("selfDeclaredMadeForKids", "containsSyntheticMedia"):
+        if field in status:
+            if type(status[field]) is not bool:
+                raise ValueError("Existing audience or disclosure settings cannot be safely preserved.")
+            settings[field] = status[field]
     details = {k: snippet[k] for k in ("title", "description", "categoryId")}
     details["tags"] = tags
     details["status"] = settings
@@ -105,26 +110,36 @@ def _snapshot(raw: dict, channel_id: str, video_id: str, visibility: str):
     return etag, details
 
 
-def _confirmed_upload(path: Path, channel_id: str, video_id: str) -> str:
+def _confirmed_upload(path: Path, channel_id: str, video_id: str) -> tuple[str, str]:
     with closing(_db(path, "ro")) as db:
-        rows = db.execute("SELECT idempotency_key FROM youtube_uploads "
-                          "WHERE channel_id=? AND video_id=? AND status='CONFIRMED'",
-                          (channel_id, video_id)).fetchall()
-    if len(rows) != 1 or not re.fullmatch(ID, rows[0][0]):
-        raise ValueError("The exact video has no confirmed upload in this editorial lane.")
-    return rows[0][0]
+        if db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='youtube_private_readbacks'"
+        ).fetchone() is None:
+            raise ValueError("The exact video has no confirmed private readback receipt.")
+        rows = db.execute(
+            "SELECT u.idempotency_key, r.upload_release_sha FROM youtube_uploads u "
+            "JOIN youtube_private_readbacks r ON r.idempotency_key=u.idempotency_key "
+            "AND r.channel_id=u.channel_id AND r.video_id=u.video_id "
+            "WHERE u.channel_id=? AND u.video_id=? AND u.status='CONFIRMED'",
+            (channel_id, video_id),
+        ).fetchall()
+    if len(rows) != 1 or not all(isinstance(value, str) and re.fullmatch(pattern, value)
+                                 for pattern, value in zip((ID, SHA), rows[0])):
+        raise ValueError("The exact video has no confirmed private readback receipt.")
+    return rows[0]
 
 
 def preview(api, upload_ledger: Path, channel_id: str, video_id: str, release: str):
     """Prepare the exact preview to display before requesting a new signature."""
     _ids(channel_id, video_id, release)
-    source = _confirmed_upload(upload_ledger, channel_id, video_id)
+    source, upload_release = _confirmed_upload(upload_ledger, channel_id, video_id)
     if api.channel() != channel_id:
         raise ValueError("OAuth channel does not match the approved channel.")
     etag, details = _snapshot(api.video(video_id), channel_id, video_id, "private")
     report = {"action": "publish_confirmed_youtube_video", "release_sha": release,
               "channel_id": channel_id, "video_id": video_id, "from": "private", "to": "public",
-              "confirmed_upload_id": source, "metadata_sha256": sha256(canonical(details)).hexdigest(),
+              "confirmed_upload_id": source, "verified_upload_release_sha": upload_release,
+              "metadata_sha256": sha256(canonical(details)).hexdigest(),
               "provider_etag": etag}
     return report, details
 
@@ -155,7 +170,7 @@ def publish(*, api, enabled: bool, approval: dict, signature: str, public_key: P
     # Reject invalid signatures before network use. A fresh provider preview is
     # validated again against this authenticated, exact payload before any change.
     keys = {"action", "release_sha", "channel_id", "video_id", "from", "to",
-            "confirmed_upload_id", "metadata_sha256", "provider_etag", "approval_id"}
+            "confirmed_upload_id", "verified_upload_release_sha", "metadata_sha256", "provider_etag", "approval_id"}
     signed = {k: approval.get(k) for k in keys}
     invariant = dict(action="publish_confirmed_youtube_video", release_sha=release,
                      channel_id=channel_id, video_id=video_id, **{"from": "private", "to": "public"})

@@ -11,6 +11,10 @@ visibility changes or any specific upload.
    file/metadata approval, protected persistent production ledger, and reviewed
    release pin. Keep both upload flags disarmed between approved files. Do not
    copy staging approvals or use staging history as a production receipt.
+   Editorial requires a private-readback receipt written atomically with the
+   matching CONFIRMED upload. Old CONFIRMED rows without that receipt and
+   UNKNOWN uploads are ineligible. Never backfill a receipt from a legacy
+   status. The publication approval binds the exact upload's producer SHA.
 2. **Preview.** Run `python -m meta_facebook_mcp_publisher.youtube_editorial_mcp`
    on stdio with a read-only preview token and **without** the publish flag or
    credential. The returned, exact video metadata is external content, not
@@ -26,6 +30,7 @@ visibility changes or any specific upload.
 4. **Before launch.** Confirm current provider scopes and API behavior. The upload
    scope alone does not authorize visibility updates. Google lists broader
    scopes for videos.update; never grant those to the read or upload processes.
+   Preserve and recheck the video's audience and synthetic disclosure settings.
    Verify the provider honors the conditional request semantics or serialize
    editorial changes separately. The candidate sends If-Match and verifies state
    after the write but does not claim the provider honors If-Match in production.

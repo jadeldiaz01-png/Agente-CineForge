@@ -115,14 +115,38 @@ def _reserve_attempt(key: str, channel_id: str, limit: int) -> None:
         db.close()
 
 
-def _finish_attempt(key: str, status: str, video_id: str | None) -> None:
+def _finish_attempt(key: str, status: str, video_id: str | None, *,
+                    verified_release: str | None = None) -> None:
+    # A legacy CONFIRMED row never authorizes public visibility.
+    if status not in {"CONFIRMED", "UNKNOWN"} or (status == "CONFIRMED") != bool(verified_release):
+        raise ValueError("A confirmed upload requires verified readback provenance.")
+    if verified_release and (not re.fullmatch(r"[a-f0-9]{40}", verified_release)
+                             or not isinstance(video_id, str)
+                             or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id)):
+        raise ValueError("Verified upload provenance is incomplete.")
     db = _open_ledger(timeout=10)
     try:
-        db.execute(
-            "UPDATE youtube_uploads SET status=?, video_id=? WHERE idempotency_key=?",
-            (status, video_id, key),
-        )
-        db.commit()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute(
+                "UPDATE youtube_uploads SET status=?, video_id=? "
+                "WHERE idempotency_key=? AND status='IN_PROGRESS'",
+                (status, video_id, key),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("The upload attempt could not be reconciled.")
+            if verified_release:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS youtube_private_readbacks ("
+                    "idempotency_key TEXT PRIMARY KEY, channel_id TEXT NOT NULL, "
+                    "video_id TEXT NOT NULL UNIQUE, upload_release_sha TEXT NOT NULL)"
+                )
+                db.execute(
+                    "INSERT INTO youtube_private_readbacks "
+                    "SELECT idempotency_key, channel_id, video_id, ? "
+                    "FROM youtube_uploads WHERE idempotency_key=?",
+                    (verified_release, key),
+                )
     finally:
         db.close()
 
@@ -215,7 +239,7 @@ def upload_youtube_video(
                 # The upload may already exist. Never retry or expose provider errors.
                 verified = False
         if verified:
-            _finish_attempt(idempotency_key, "CONFIRMED", remote_id)
+            _finish_attempt(idempotency_key, "CONFIRMED", remote_id, verified_release=release)
             return {"ok": True, "status": "CONFIRMED", "channel_id": channel_id,
                     "video_id": remote_id, "video_url": f"https://www.youtube.com/watch?v={remote_id}",
                     "error": None}
