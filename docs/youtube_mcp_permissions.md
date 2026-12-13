@@ -93,3 +93,10 @@ Rollout checklist (no deploy or consent implied):
 4. Roll back by disabling `YOUTUBE_REMOTE_UPLOAD_ENABLED` if origin,
    authentication, channel, or read checks fail. Reconcile every upload with an
    uncertain result before another attempt. Public posting remains blocked.
+
+A successful insert response is not a verified upload. The writer checks the
+exact returned video ID in YouTube Data API, requires the expected channel,
+private visibility and no scheduled publication, and only then records
+`CONFIRMED`. If verification fails or times out, the result remains `UNKNOWN`
+and blocks further uploads for that channel until an operator reconciles it.
+Do not reset or replace the ledger to resume uploads.
