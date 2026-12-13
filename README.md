@@ -120,7 +120,8 @@ disabled during verification:
   "args": ["-m", "meta_facebook_mcp_publisher.youtube_mcp_server"],
   "env": {
     "YOUTUBE_ENV_FILE": "C:/Users/<your-user>/.jadeltechrd/secrets/youtube.env",
-    "YOUTUBE_PUBLISHING_ENABLED": "false"
+    "YOUTUBE_PUBLISHING_ENABLED": "false",
+    "YOUTUBE_REMOTE_UPLOAD_ENABLED": "false"
   }
 }
 ```
@@ -130,21 +131,30 @@ The file must define `YOUTUBE_CHANNEL_ID`, `YOUTUBE_OAUTH_CLIENT_ID`,
 process environment variables take precedence. Keep the file outside Git and
 restrict access to your Windows user account.
 
-It exposes `youtube_channel_info` and `upload_youtube_video`. The upload tool
-only accepts MP4 files under `YOUTUBE_ALLOWED_VIDEO_DIR` (default
-`artifacts/`), uses resumable uploads, checks that OAuth identifies the
-configured channel, and records attempts in a local SQLite ledger to reject
-duplicate idempotency keys and enforce the local 24-hour limit. Unknown upload
-outcomes stay reserved; reconcile them before attempting another upload.
+The protected Cloudflare Access origin uses the same MCP catalog. By default it
+remains read-only. Setting `YOUTUBE_REMOTE_UPLOAD_ENABLED=true` adds
+`upload_youtube_video` to that connector; the flag is independent from
+`YOUTUBE_PUBLISHING_ENABLED`, and both must be enabled. The server keeps a
+separate read-only OAuth grant for reads and a least-privilege upload grant for
+the write tool. Video files must already be staged on the origin inside
+`YOUTUBE_ALLOWED_VIDEO_DIR` (default `artifacts/`); the MCP caller cannot choose
+an arbitrary filesystem path. Uploads are resumable, private-only, channel
+checked, and require a one-use Ed25519 approval bound to the release SHA, exact
+video bytes and metadata. A protected persistent SQLite ledger rejects reused
+approval IDs and reserves uncertain attempts. Do not retry an unknown result
+until reconciled against YouTube. The service manager must inject
+`CINEFORGE_RELEASE_SHA` from the immutable deployed revision; startup requires
+it to equal `YOUTUBE_APPROVED_RELEASE_SHA` before registering the tool.
 
 Configure the YouTube OAuth refresh token, OAuth client ID and client secret
 outside the repository. The consent must include the YouTube upload and
-read-only channel scopes. Keep `YOUTUBE_PUBLISHING_ENABLED=false` until the
-credentials and account are verified. The upload tool also requires explicit
-approval, successful QC and originality review. Public uploads additionally
-require `YOUTUBE_PUBLIC_POSTING_AUDITED=true`; visibility defaults to private.
-This is a local stdio server. It does not connect itself to ChatGPT or deploy
-a remote MCP endpoint.
+read-only channel scopes. Keep both upload flags false until credentials,
+channel identity, protected ledger, approval key, and staging evidence are
+verified. The upload tool requires signed owner approval, successful QC and
+originality review. Public and unlisted uploads are rejected even if legacy
+audit flags are set. The stdio server is for local use; the existing Cloudflare
+Access origin serves the ChatGPT connector and exposes the guarded upload tool
+when explicitly enabled.
 
 ## Credentials
 

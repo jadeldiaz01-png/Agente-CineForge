@@ -143,7 +143,12 @@ def upload_youtube_video(
     owner_approval: dict | None = None,
     owner_signature: str = "",
 ) -> dict:
-    """Stage a private upload only after signed, one-use owner authorization."""
+    """Upload a pre-staged MP4 as private after exact, one-use owner authorization.
+
+    video_path must name a file under YOUTUBE_ALLOWED_VIDEO_DIR. The signature
+    must bind the release, video bytes, channel, metadata, QC and originality.
+    Public and unlisted uploads are rejected.
+    """
     _load_secret_file()
     if os.getenv("YOUTUBE_PUBLISHING_ENABLED", "").lower() not in {"1", "true", "yes", "on"}:
         raise ValueError("YOUTUBE_PUBLISHING_ENABLED is off; upload blocked.")

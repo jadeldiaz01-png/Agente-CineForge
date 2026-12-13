@@ -1,4 +1,4 @@
-"""Fail-closed Cloudflare Access origin for the read-only YouTube MCP.
+"""Fail-closed Cloudflare Access origin for CineForge's YouTube MCP.
 
 Cloudflare Managed OAuth handles discovery and authorization at the edge.
 The origin independently validates the signed Access application assertion.
@@ -7,11 +7,12 @@ Never expose the local unauthenticated MCP directly through the tunnel.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
-import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
+from pathlib import Path
 
 import jwt
 from jwt import PyJWKClient
@@ -19,6 +20,11 @@ from jwt import PyJWKClient
 PUBLIC_HOST = "youtube-mcp.jadeltechrd.com"
 ALLOWED_HOSTS = {PUBLIC_HOST, PUBLIC_HOST + ":443", "127.0.0.1:8765"}
 ALLOWED_ORIGINS = {"https://" + PUBLIC_HOST, "https://chatgpt.com"}
+ENABLED_VALUES = {"1", "true", "yes", "on"}
+
+
+def _enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ENABLED_VALUES
 
 
 @dataclass(frozen=True)
@@ -53,7 +59,8 @@ class AccessVerifier:
     def __call__(self, token: str) -> bool:
         try:
             header = jwt.get_unverified_header(token)
-            if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str) or not header["kid"]:
+            if (header.get("alg") != "RS256" or not isinstance(header.get("kid"), str)
+                    or not header["kid"]):
                 return False
             key = self.keys.get_signing_key_from_jwt(token).key
             claims = jwt.decode(
@@ -133,10 +140,10 @@ def build_app():
     from mcp.server.fastmcp import FastMCP
     from mcp.server.transport_security import TransportSecuritySettings
     from mcp.types import ToolAnnotations
+
     from . import youtube_readonly as readonly
 
     config = AccessConfig.from_env()
-    os.environ["YOUTUBE_PUBLISHING_ENABLED"] = "false"
     os.environ["YOUTUBE_PUBLIC_POSTING_AUDITED"] = "false"
     server = FastMCP(
         "cineforge-youtube-remote",
@@ -149,43 +156,94 @@ def build_app():
             allowed_origins=sorted(ALLOWED_ORIGINS),
         ),
     )
-    annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
-    enabled = os.environ.get("YOUTUBE_EXTRA_READ_TOOLS_ENABLED", "").lower() in {"1", "true", "yes", "on"}
-    if enabled:
+    read_annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+    upload_enabled = _enabled("YOUTUBE_REMOTE_UPLOAD_ENABLED")
+    running_release = os.environ.get("CINEFORGE_RELEASE_SHA", "").strip()
+    if upload_enabled:
+        from . import youtube_mcp_server as writer
+
+        # Keep read and write grants separate. The upload path still requires the exact,
+        # one-use owner signature checked by youtube_mcp_server.upload_youtube_video.
+        writer._load_secret_file()
+        if not _enabled("YOUTUBE_PUBLISHING_ENABLED"):
+            raise ValueError(
+                "YOUTUBE_PUBLISHING_ENABLED must be explicitly enabled for the remote upload lane."
+            )
         channel = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
         if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel):
-            raise ValueError("Configure the expected channel for the read-only origin.")
-        for name in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"):
-            if not os.environ.get("YOUTUBE_READ_OAUTH_" + name, "").strip():
-                raise ValueError("Configure dedicated OAuth for the read-only origin.")
+            raise ValueError("Configure the expected YouTube channel before enabling uploads.")
+        for name in (
+            "YOUTUBE_OAUTH_CLIENT_ID",
+            "YOUTUBE_OAUTH_CLIENT_SECRET",
+            "YOUTUBE_OAUTH_REFRESH_TOKEN",
+        ):
+            if not os.environ.get(name, "").strip():
+                raise ValueError(
+                    "Configure a dedicated YouTube upload OAuth grant outside the repository."
+                )
+        release = os.environ.get("YOUTUBE_APPROVED_RELEASE_SHA", "")
+        if (
+            not re.fullmatch(r"[a-f0-9]{40}", release)
+            or not re.fullmatch(r"[a-f0-9]{40}", running_release)
+            or release != running_release
+        ):
+            raise ValueError(
+                "The approved release SHA must match the immutable running release SHA."
+            )
+        public_key = Path(
+            os.environ.get("YOUTUBE_OWNER_APPROVAL_PUBLIC_KEY_FILE", "")
+        ).expanduser()
+        if not public_key.is_file() or public_key.is_symlink():
+            raise ValueError("Install the owner approval public key outside the repository.")
+        video_root = Path(
+            os.environ.get("YOUTUBE_ALLOWED_VIDEO_DIR", "artifacts")
+        ).expanduser().resolve()
+        if not video_root.is_dir():
+            raise ValueError("YOUTUBE_ALLOWED_VIDEO_DIR must be an existing protected directory.")
+        # Require the pre-provisioned persistent ledger; never create it here.
+        writer._ledger_path()
+        _, writer_channel, _ = writer._configured_client()
+        if writer_channel != channel:
+            raise ValueError("The upload OAuth grant channel does not match YOUTUBE_CHANNEL_ID.")
 
-        @server.tool(annotations=annotations)
-        def youtube_channel_info() -> dict:
-            """Read the exact channel verified by the dedicated read-only grant."""
-            return readonly.channel_info(channel)
+    enabled = _enabled("YOUTUBE_EXTRA_READ_TOOLS_ENABLED")
+    channel = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
+    if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel):
+        raise ValueError("Configure the expected channel for the read-only origin.")
+    for name in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"):
+        if not os.environ.get("YOUTUBE_READ_OAUTH_" + name, "").strip():
+            raise ValueError("Configure dedicated OAuth for the read-only origin.")
 
-        @server.tool(annotations=annotations)
+    @server.tool(annotations=read_annotations)
+    def youtube_channel_info() -> dict:
+        """Read the exact channel verified by the dedicated read-only grant."""
+        return readonly.channel_info(channel)
+
+    if enabled:
+        @server.tool(annotations=read_annotations)
         def youtube_analytics(start_date: str, end_date: str) -> dict:
             """Read non-monetary statistics for the verified channel (YYYY-MM-DD)."""
             return readonly.analytics(channel, start_date, end_date)
 
-        @server.tool(annotations=annotations)
+        @server.tool(annotations=read_annotations)
         def youtube_popular_videos(region: str = "DO", limit: int = 10) -> dict:
             """Read the regional mostPopular chart; not a universal Shorts ranking."""
             return readonly.trends(channel, region, limit)
 
-        @server.tool(annotations=annotations)
+        @server.tool(annotations=read_annotations)
         def youtube_list_comments(video_id: str, limit: int = 10) -> dict:
             """Read comment threads on a video owned by the verified channel."""
             return readonly.comments(channel, video_id, limit)
 
-        @server.tool(annotations=annotations)
+        @server.tool(annotations=read_annotations)
         def youtube_list_playlists(limit: int = 10) -> dict:
             """Read the verified channel's playlists without changing them."""
             return readonly.playlists(channel, limit)
-    else:
-        from .youtube_mcp_server import youtube_channel_info
-        server.tool(annotations=annotations)(youtube_channel_info)
+    if upload_enabled:
+        from .youtube_mcp_server import upload_youtube_video
+        server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))(
+            upload_youtube_video
+        )
     return AccessGate(server.streamable_http_app(), AccessVerifier(config))
 
 

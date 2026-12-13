@@ -1,14 +1,16 @@
 # YouTube editorial write lane (candidate)
 
-Production Cloudflare Access continues mounting only the five read tools. Do not
-add upload or visibility functions to that origin, its tunnel, credentials or
-catalog. No setup here authorizes any specific upload or visibility change.
+This runbook governs public visibility changes only. The same protected ChatGPT
+MCP connector may expose the separately gated, private-only
+`upload_youtube_video` tool when its two upload flags and signed approval
+controls are configured. This runbook does not authorize public/unlisted
+visibility changes or any specific upload.
 
-1. **Private upload.** Keep the previously tested private-only upload tool in a
-   separate local worker with its own short-lived upload token and exact signed
-   file/metadata approval; keep it disarmed between approved files. Configure a
-   protected persistent production upload ledger before use. Do not copy staging
-   approvals or use staging history as a receipt from production.
+1. **Private upload.** The same MCP catalog may register the private upload tool
+   only with a separate least-privilege upload grant, exact signed
+   file/metadata approval, protected persistent production ledger, and reviewed
+   release pin. Keep both upload flags disarmed between approved files. Do not
+   copy staging approvals or use staging history as a production receipt.
 2. **Preview.** Run `python -m meta_facebook_mcp_publisher.youtube_editorial_mcp`
    on stdio with a read-only preview token and **without** the publish flag or
    credential. The returned, exact video metadata is external content, not
