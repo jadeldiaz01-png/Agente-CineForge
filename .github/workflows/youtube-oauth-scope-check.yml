@@ -1,0 +1,83 @@
+name: cineforge-youtube-scope-readback-20261214
+on:
+  push:
+    branches:
+      - 'lab/cineforge-youtube-scope-check-20261214'
+    paths:
+      - '.github/workflows/youtube-oauth-scope-check.yml'
+permissions: {}
+jobs:
+  verify:
+    if: github.event.created && github.repository == 'jadeldiaz01-png/Agente-CineForge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    environment: Agente CineForge Credentials
+    steps:
+      - name: Verify OAuth scope and channel without uploading
+        shell: bash
+        env:
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
+          YOUTUBE_OAUTH_CLIENT_ID: ${{ secrets.YOUTUBE_OAUTH_CLIENT_ID }}
+          YOUTUBE_OAUTH_CLIENT_SECRET: ${{ secrets.YOUTUBE_OAUTH_CLIENT_SECRET }}
+          YOUTUBE_OAUTH_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, sys
+          import urllib.parse, urllib.request, urllib.error
+          
+          EXPECTED = "UCNmw2P1hjCUeyvBSLEiGKlQ"
+          ISSUER = "https://oauth2.googleapis.com/token"
+          CHANNELS = "https://www.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50"
+          PREFIX = "https://www.googleapis.com/auth/"
+          CAN_UPLOAD = {PREFIX+x for x in ("youtube.upload","youtube","youtube.force-ssl","youtubepartner")}
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kw):
+                  return None
+          
+          def fetch(url, method, body, hdr):
+              if (url,method) not in ((ISSUER,"POST"),(CHANNELS,"GET")):
+                  raise RuntimeError("unexpected endpoint")
+              req=urllib.request.Request(url,data=body,headers=hdr,method=method)
+              client=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+              with client.open(req,timeout=8) as response:
+                  data=response.read(16385)
+              if len(data)>16384:
+                  raise ValueError("oversize")
+              return json.loads(data)
+          
+          def verify(send, env):
+              inputs = ("YOUTUBE_OAUTH_CLIENT_ID","YOUTUBE_OAUTH_CLIENT_SECRET","YOUTUBE_OAUTH_REFRESH_TOKEN")
+              if env.get("YOUTUBE_CHANNEL_ID") != EXPECTED or any(not env.get(k) for k in inputs):
+                  return "CONFIG_MISMATCH_OR_MISSING"
+              body=urllib.parse.urlencode(dict(grant_type="refresh_token",client_id=env[inputs[0]],client_secret=env[inputs[1]],refresh_token=env[inputs[2]])).encode()
+              try:
+                  token=send(ISSUER,"POST",body,{"Content-Type":"application/x-www-form-urlencoded"})
+                  scope=token.get("scope")
+                  if not isinstance(scope,str) or not CAN_UPLOAD.intersection(scope.split()):
+                      return "UPLOAD_SCOPE_UNVERIFIED"
+                  received=token.get("access_token")
+                  if not isinstance(received,str) or not re.fullmatch(r"[A-Za-z0-9\-._~+/=]{1,4096}",received) or str(token.get("token_type","")).lower()!="bearer":
+                      return "TOKEN_RESPONSE_INVALID"
+              except urllib.error.HTTPError as exc:
+                  return "OAUTH_HTTP_"+str(exc.code)
+              except Exception:
+                  return "OAUTH_UNVERIFIED"
+              try:
+                  doc=send(CHANNELS,"GET",None,{"Authorization":"Bearer "+received})
+                  items=doc.get("items")
+                  if not isinstance(items,list) or len(items)!=1 or doc.get("nextPageToken") or items[0].get("id")!=EXPECTED:
+                      return "CHANNEL_MISMATCH_OR_AMBIGUOUS"
+              except urllib.error.HTTPError as exc:
+                  return "CHANNEL_HTTP_"+str(exc.code)
+              except Exception:
+                  return "CHANNEL_UNVERIFIED"
+              return "SCOPE_AND_CHANNEL_VERIFIED_NO_UPLOAD"
+          
+          if __name__ == "__main__":
+              result=verify(fetch,os.environ)
+              print(result)
+              sys.exit(result!="SCOPE_AND_CHANNEL_VERIFIED_NO_UPLOAD")
+          PY
