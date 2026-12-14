@@ -1,0 +1,27 @@
+name: cineforge-youtube-secret-presence-20261214
+on:
+  push:
+    branches:
+      - 'lab/cineforge-youtube-secret-check-20261214'
+    paths:
+      - '.github/workflows/youtube-oauth-mapping-check.yml'
+permissions: {}
+jobs:
+  verify:
+    if: github.event.created && github.repository == 'jadeldiaz01-png/Agente-CineForge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    environment: Agente CineForge Credentials
+    steps:
+      - name: Verify mapping without revealing the secret
+        shell: bash
+        env:
+          YOUTUBE_OAUTH_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${YOUTUBE_OAUTH_REFRESH_TOKEN:-}" ]]; then
+            echo "YOUTUBE_REFRESH_TOKEN mapping: missing" >&2
+            exit 1
+          fi
+          echo "YOUTUBE_REFRESH_TOKEN mapping: present"
