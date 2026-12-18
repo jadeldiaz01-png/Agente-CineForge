@@ -143,17 +143,20 @@ def upload_youtube_video(
     owner_approval: dict | None = None,
     owner_signature: str = "",
 ) -> dict:
-    """Upload a pre-staged MP4 as private after exact, one-use owner authorization.
+    """Upload a pre-staged MP4 after exact, one-use owner authorization.
 
     video_path must name a file under YOUTUBE_ALLOWED_VIDEO_DIR. The signature
     must bind the release, video bytes, channel, metadata, QC and originality.
-    Public and unlisted uploads are rejected.
+    Private is the default. Public requires a distinct signed approval and
+    explicit deployment opt-in. Unlisted is always rejected.
     """
     _load_secret_file()
     if os.getenv("YOUTUBE_PUBLISHING_ENABLED", "").lower() not in {"1", "true", "yes", "on"}:
         raise ValueError("YOUTUBE_PUBLISHING_ENABLED is off; upload blocked.")
-    if privacy_status != "private":
-        raise ValueError("This MCP only supports private uploads. Public and unlisted uploads are blocked.")
+    public_allowed = (os.getenv("YOUTUBE_MCP_PUBLIC_UPLOAD_ENABLED") == "true"
+                      and os.getenv("YOUTUBE_PUBLIC_POSTING_AUDITED") == "true")
+    if privacy_status != "private" and not (privacy_status == "public" and public_allowed):
+        raise ValueError("This MCP only supports private uploads unless public upload is explicitly enabled. Unlisted is blocked.")
     if not owner_approval or not owner_signature:
         raise ValueError("A signed owner approval is required; caller flags are not approval.")
     if not re.fullmatch(r"[a-f0-9]{32}", idempotency_key):
@@ -172,7 +175,7 @@ def upload_youtube_video(
 
     client, channel_id, access_token = _configured_client()
     with sealed_copy(_video_path(video_path)) as (path, digest, size):
-        expected = {"version": 1, "action": "youtube.private_upload", "release_sha": release,
+        expected = {"version": 1, "action": f"youtube.{privacy_status}_upload", "release_sha": release,
                     "approval_id": idempotency_key, "channel_id": channel_id,
                     "video_sha256": digest, "video_bytes": size, "title": title,
                     "description": description, "tags": verified_tags,
@@ -188,7 +191,7 @@ def upload_youtube_video(
             idempotency_key=idempotency_key, human_approved=True,
             video_qc_passed=video_qc_passed, originality_reviewed=originality_reviewed,
             publishing_enabled=True, access_token=access_token, account_id=channel_id,
-            daily_limit=limit, public_posting_audited=privacy_status != "public",
+            daily_limit=limit, public_posting_audited=privacy_status != "public" or public_allowed,
             metadata={"title": title, "tags": ",".join(verified_tags), "category_id": category_id,
                       "privacy_status": privacy_status, "made_for_kids": str(made_for_kids).lower()},
         )
@@ -201,6 +204,7 @@ def upload_youtube_video(
         return {
             "ok": result.ok, "status": result.status, "channel_id": channel_id,
             "video_id": result.remote_id,
+            "visibility": "public" if privacy_status == "public" and result.ok else None,
             "video_url": f"https://www.youtube.com/watch?v={result.remote_id}" if result.remote_id else None,
             "error": result.error,
         }

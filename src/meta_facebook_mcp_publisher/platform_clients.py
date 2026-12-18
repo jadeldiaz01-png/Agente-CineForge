@@ -102,7 +102,8 @@ class YouTubeClient:
                     "selfDeclaredMadeForKids": request.metadata.get("made_for_kids", "false") == "true",
                 },
             }
-            upload = self._service(request.access_token).videos().insert(
+            videos = self._service(request.access_token).videos()
+            upload = videos.insert(
                 part="snippet,status",
                 body=payload,
                 media_body=MediaFileUpload(
@@ -114,6 +115,19 @@ class YouTubeClient:
             while response is None:
                 _, response = upload.next_chunk()
             video_id = response.get("id")
+            if privacy == "public" and video_id:
+                try:
+                    state = videos.list(part="snippet,status", id=video_id,
+                                        fields="items(id,snippet(channelId),status(privacyStatus))").execute()
+                    items = state.get("items", [])
+                    if (len(items) != 1 or items[0].get("id") != video_id
+                            or items[0].get("snippet", {}).get("channelId") != request.account_id
+                            or items[0].get("status", {}).get("privacyStatus") != "public"):
+                        raise ValueError("Public visibility not confirmed.")
+                except Exception:
+                    # Keep the provider ID for read-only reconciliation; never upload a second time.
+                    return PublishResult(False, self.platform.value, str(video_id), "UNKNOWN",
+                                         error="YOUTUBE_PUBLIC_VISIBILITY_UNVERIFIED")
             return PublishResult(
                 bool(video_id), self.platform.value, str(video_id) if video_id else None,
                 "CONFIRMED" if video_id else "UNKNOWN",

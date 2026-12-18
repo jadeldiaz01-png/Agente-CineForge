@@ -111,3 +111,21 @@ def test_wrong_signer_rejected(attempt):
     with pytest.raises(ValueError,match="does not match"):
         mcp.upload_youtube_video(**opts,owner_approval=doc,owner_signature=base64.b64encode(fake).decode("ascii"))
     client.publish_video.assert_not_called()
+
+
+def test_public_is_separately_enabled_and_signed(attempt, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_MCP_PUBLIC_UPLOAD_ENABLED", "true")
+    with pytest.raises(ValueError, match="only supports private"):
+        invoke(attempt, privacy_status="public")
+    monkeypatch.setenv("YOUTUBE_PUBLIC_POSTING_AUDITED", "true")
+    with pytest.raises(ValueError, match="does not match"):
+        invoke(attempt, privacy_status="public")
+    attempt[3].publish_video.assert_not_called()
+    attempt[1].update(action="youtube.public_upload", privacy_status="public")
+    with pytest.raises(ValueError, match="does not match"):
+        invoke(attempt)
+    assert invoke(attempt, privacy_status="public")["ok"]
+    assert attempt[3].publish_video.call_args.args[0].metadata["privacy_status"] == "public"
+    with pytest.raises(ValueError, match="already used"):
+        invoke(attempt, privacy_status="public")
+    attempt[3].publish_video.assert_called_once()
