@@ -206,8 +206,15 @@ def test_real_mcp_asgi_read_only(monkeypatch, expanded):
         assert response.json().get("error") or response.json()["result"].get("isError")
 
 
-@pytest.mark.parametrize("grant", ["match", "wrong_channel", "unavailable"])
-def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path, grant):
+@pytest.mark.parametrize(("grant", "public_flag", "audit_flag"), [
+    ("match", False, False),
+    ("match", False, True),
+    ("match", True, False),
+    ("match", True, True),
+    ("wrong_channel", False, False),
+    ("unavailable", False, False),
+])
+def test_remote_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path, grant, public_flag, audit_flag):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     from meta_facebook_mcp_publisher import youtube_mcp_server, youtube_readonly
@@ -236,6 +243,8 @@ def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path, 
     monkeypatch.setenv("YOUTUBE_EXTRA_READ_TOOLS_ENABLED", "false")
     monkeypatch.setenv("YOUTUBE_REMOTE_UPLOAD_ENABLED", "true")
     monkeypatch.setenv("YOUTUBE_PUBLISHING_ENABLED", "true")
+    monkeypatch.setenv("YOUTUBE_MCP_PUBLIC_UPLOAD_ENABLED", "true" if public_flag else "false")
+    monkeypatch.setenv("YOUTUBE_PUBLIC_POSTING_AUDITED", "true" if audit_flag else "false")
     for suffix in ("CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"):
         monkeypatch.setenv("YOUTUBE_READ_OAUTH_" + suffix, "fixture-read-" + suffix)
     monkeypatch.setenv("YOUTUBE_OAUTH_CLIENT_ID", "fixture-client")
@@ -281,6 +290,11 @@ def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path, 
         result = client.post("/mcp", json=blocked, headers=headers).json()["result"]
         assert result["isError"] is True
         assert "signed owner approval" in str(result)
+        blocked["params"]["arguments"]["privacy_status"] = "public"
+        public_result = client.post("/mcp", json=blocked, headers=headers).json()["result"]
+        assert public_result["isError"] is True
+        expected = "signed owner approval" if public_flag and audit_flag else "only supports private"
+        assert expected in str(public_result)
 
 
 def test_remote_upload_enablement_fails_closed(monkeypatch, tmp_path):

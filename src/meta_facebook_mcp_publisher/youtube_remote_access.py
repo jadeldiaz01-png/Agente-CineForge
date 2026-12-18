@@ -144,7 +144,6 @@ def build_app():
     from . import youtube_readonly as readonly
 
     config = AccessConfig.from_env()
-    os.environ["YOUTUBE_PUBLIC_POSTING_AUDITED"] = "false"
     server = FastMCP(
         "cineforge-youtube-remote",
         host="127.0.0.1", port=8765,
@@ -158,12 +157,20 @@ def build_app():
     )
     read_annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
     upload_enabled = _enabled("YOUTUBE_REMOTE_UPLOAD_ENABLED")
+    # Only the service configuration can opt this lane into public posting.
+    # A dotenv file loaded below must never enable it.
+    public_enabled = (
+        upload_enabled
+        and os.environ.get("YOUTUBE_MCP_PUBLIC_UPLOAD_ENABLED") == "true"
+        and os.environ.get("YOUTUBE_PUBLIC_POSTING_AUDITED") == "true"
+    )
     running_release = os.environ.get("CINEFORGE_RELEASE_SHA", "").strip()
     from . import youtube_mcp_server as writer
 
     # Keep the release pin and the remote-upload opt-in tied to the service
     # environment, but load shared configuration for both startup paths.
     writer._load_secret_file()
+    os.environ["YOUTUBE_PUBLIC_POSTING_AUDITED"] = "true" if public_enabled else "false"
     if upload_enabled:
         # The upload path still requires the exact, one-use owner signature.
         if not _enabled("YOUTUBE_PUBLISHING_ENABLED"):
