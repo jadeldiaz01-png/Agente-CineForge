@@ -1,0 +1,78 @@
+# Manual OAuth verification only. This workflow never uploads media.
+name: Verify YouTube upload grant without publishing
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    environment: Agente CineForge Credentials
+    steps:
+      - name: Verify grant and channel without uploading
+        shell: bash
+        env:
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
+          YOUTUBE_OAUTH_CLIENT_ID: ${{ secrets.YOUTUBE_OAUTH_CLIENT_ID }}
+          YOUTUBE_OAUTH_CLIENT_SECRET: ${{ secrets.YOUTUBE_OAUTH_CLIENT_SECRET }}
+          YOUTUBE_OAUTH_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_READ_GRANT_SHA256: ${{ vars.YOUTUBE_READ_GRANT_SHA256 }}
+        run: |
+          python3 -B - <<'PYTHON'
+          import hashlib
+          import hmac
+          import json
+          import re
+          import os
+          import urllib.parse
+          import urllib.request
+
+          TOKEN = "https://oauth2.googleapis.com/token"
+          CHANNEL = "https://www.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=2"
+          REQUIRED = {"https://www.googleapis.com/auth/youtube.upload",
+                      "https://www.googleapis.com/auth/youtube.readonly"}
+          EXPECTED = "UCNmw2P1hjCUeyvBSLEiGKlQ"
+          KEYS = ("YOUTUBE_OAUTH_CLIENT_ID", "YOUTUBE_OAUTH_CLIENT_SECRET", "YOUTUBE_OAUTH_REFRESH_TOKEN")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *_args, **_kw):
+                  return None
+
+          def transport(url, *, data=None, bearer=None):
+              headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+              req = urllib.request.Request(url, data=data, headers=headers)
+              opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+              with opener.open(req, timeout=8) as response:
+                  raw = response.read(16385)
+                  if len(raw) > 16384: raise ValueError("response bound")
+                  return json.loads(raw)
+
+          def verify(env, send=transport):
+              values = [env.get(k, "").strip() for k in KEYS]
+              if not all(values): return "MISSING_GITHUB_SECRETS"
+              if env.get("YOUTUBE_CHANNEL_ID", "").strip() != EXPECTED: return "CHANNEL_PIN_MISMATCH"
+              read = env.get("YOUTUBE_READ_GRANT_SHA256", "").strip()
+              if not re.fullmatch(r"[0-9a-f]{64}", read): return "READ_GRANT_SEPARATION_UNVERIFIED"
+              if hmac.compare_digest(hashlib.sha256(values[2].encode()).hexdigest(), read): return "READ_AND_UPLOAD_GRANT_MATCH"
+              data = urllib.parse.urlencode(dict(zip(("client_id","client_secret","refresh_token"), values)) | {"grant_type":"refresh_token"}).encode()
+              try:
+                  token = send(TOKEN,data=data)
+                  scopes = token.get("scope")
+                  if not isinstance(scopes,str) or set(scopes.split()) != REQUIRED:
+                      return "UPLOAD_SCOPES_NOT_CONFIRMED"
+                  bearer = token.get("access_token")
+                  if not isinstance(bearer,str) or not bearer: return "REFRESH_RESPONSE_INVALID"
+                  result = send(CHANNEL,bearer=bearer)
+                  items = result.get("items")
+                  if result.get("nextPageToken") or not isinstance(items,list) or [i.get("id") for i in items] != [EXPECTED]:
+                      return "GOOGLE_CHANNEL_MISMATCH"
+              except Exception:
+                  return "GOOGLE_CHECK_FAILED"
+              return "UPLOAD_GRANT_AND_CHANNEL_VERIFIED_NO_UPLOAD"
+
+          if __name__ == "__main__":
+              result = verify(os.environ)
+              print(result)
+              raise SystemExit(result != "UPLOAD_GRANT_AND_CHANNEL_VERIFIED_NO_UPLOAD")
+          PYTHON
