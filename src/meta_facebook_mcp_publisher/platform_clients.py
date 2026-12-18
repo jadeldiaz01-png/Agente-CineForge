@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Callable
+from dataclasses import dataclass, field
+from typing import Any, Callable
 from urllib import request as urlrequest
 
 from .gates import evaluate_platform_publish_gates
@@ -22,6 +23,13 @@ def _default_json_transport(
     req = urlrequest.Request(url, data=data, method=method, headers=headers)
     with urlrequest.urlopen(req, timeout=90) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+@dataclass(frozen=True)
+class _PreparedYouTubeUpload:
+    channel_id: str
+    access_token: str = field(repr=False)
+    service: Any = field(repr=False)
 
 
 class YouTubeClient:
@@ -55,40 +63,49 @@ class YouTubeClient:
             scopes=[YouTubeClient.upload_scope, YouTubeClient.channel_scope],
         )
 
-    def resolve_upload_access_token(self, access_token: str) -> str:
-        """Obtain a real access token before evaluating the publication gate."""
-        if access_token:
-            return access_token
-        try:
-            from google.auth.transport.requests import Request
-            credentials = self._credentials(access_token)
-            credentials.refresh(Request())
-            token = credentials.token
-            if not isinstance(token, str) or not token.strip():
-                raise RuntimeError("OAuth response did not contain an access token.")
-            return token
-        except Exception:
-            raise RuntimeError("YouTube OAuth access token unavailable.") from None
-
-    @classmethod
-    def _service(cls, access_token: str):
+    @staticmethod
+    def _service_for_credentials(credentials):
         try:
             from googleapiclient.discovery import build
         except ImportError as exc:
             raise RuntimeError("Install the project with its YouTube dependencies.") from exc
-        return build("youtube", "v3", credentials=cls._credentials(access_token), cache_discovery=False)
+        return build("youtube", "v3", credentials=credentials, cache_discovery=False)
 
-    def get_channel_info(self, access_token: str, expected_channel_id: str) -> dict:
+    @classmethod
+    def _service(cls, access_token: str):
+        return cls._service_for_credentials(cls._credentials(access_token))
+
+    @staticmethod
+    def _channel_info(service, expected_channel_id: str) -> dict:
         if not expected_channel_id:
             raise ValueError("YOUTUBE_CHANNEL_ID is required.")
-        response = self._service(access_token).channels().list(part="id,snippet", mine=True).execute()
+        response = service.channels().list(part="id,snippet", mine=True).execute()
         items = response.get("items", [])
         if len(items) != 1 or items[0].get("id") != expected_channel_id:
             raise ValueError("The authorized Google account does not match YOUTUBE_CHANNEL_ID.")
         snippet = items[0].get("snippet", {})
         return {"channel_id": items[0]["id"], "title": snippet.get("title", "")}
 
-    def publish_video(self, request: PlatformPublishRequest) -> PublishResult:
+    def get_channel_info(self, access_token: str, expected_channel_id: str) -> dict:
+        return self._channel_info(self._service(access_token), expected_channel_id)
+
+    def prepare_upload(self, access_token: str, expected_channel_id: str) -> _PreparedYouTubeUpload:
+        """Authenticate and verify the writer channel before spending an attempt."""
+        try:
+            from google.auth.transport.requests import Request
+            credentials = self._credentials(access_token)
+            if not credentials.valid:
+                credentials.refresh(Request())
+            if not credentials.valid or not isinstance(credentials.token, str) or not credentials.token.strip():
+                raise RuntimeError("OAuth response did not contain a valid access token.")
+            service = self._service_for_credentials(credentials)
+            channel = self._channel_info(service, expected_channel_id)
+            return _PreparedYouTubeUpload(channel["channel_id"], credentials.token, service)
+        except Exception:
+            raise RuntimeError("YouTube writer preflight failed.") from None
+
+    def publish_video(self, request: PlatformPublishRequest, *,
+                      prepared: _PreparedYouTubeUpload | None = None) -> PublishResult:
         decision = evaluate_platform_publish_gates(request)
         if not decision.allowed:
             return PublishResult(False, self.platform.value, status="BLOCKED_BY_POLICY", error=",".join(decision.failed_gates))
@@ -100,7 +117,15 @@ class YouTubeClient:
             return PublishResult(False, self.platform.value, status="BLOCKED_BY_POLICY", error="PUBLIC_POSTING_AUDIT_REQUIRED")
 
         try:
-            channel = self.get_channel_info(request.access_token, request.account_id)
+            if prepared is None:
+                channel = self.get_channel_info(request.access_token, request.account_id)
+                service = self._service(request.access_token)
+            else:
+                if prepared.channel_id != request.account_id or prepared.access_token != request.access_token:
+                    return PublishResult(False, self.platform.value, status="BLOCKED_BY_POLICY",
+                                         error="YOUTUBE_PREPARED_WRITER_MISMATCH")
+                channel = {"channel_id": prepared.channel_id}
+                service = prepared.service
             from googleapiclient.http import MediaFileUpload
 
             raw_tags = request.metadata.get("tags", "")
@@ -117,7 +142,7 @@ class YouTubeClient:
                     "selfDeclaredMadeForKids": request.metadata.get("made_for_kids", "false") == "true",
                 },
             }
-            videos = self._service(request.access_token).videos()
+            videos = service.videos()
             upload = videos.insert(
                 part="snippet,status",
                 body=payload,
