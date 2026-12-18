@@ -55,6 +55,21 @@ class YouTubeClient:
             scopes=[YouTubeClient.upload_scope, YouTubeClient.channel_scope],
         )
 
+    def resolve_upload_access_token(self, access_token: str) -> str:
+        """Obtain a real access token before evaluating the publication gate."""
+        if access_token:
+            return access_token
+        try:
+            from google.auth.transport.requests import Request
+            credentials = self._credentials(access_token)
+            credentials.refresh(Request())
+            token = credentials.token
+            if not isinstance(token, str) or not token.strip():
+                raise RuntimeError("OAuth response did not contain an access token.")
+            return token
+        except Exception:
+            raise RuntimeError("YouTube OAuth access token unavailable.") from None
+
     @classmethod
     def _service(cls, access_token: str):
         try:

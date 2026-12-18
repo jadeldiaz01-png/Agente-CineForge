@@ -184,6 +184,12 @@ def upload_youtube_video(
                     "originality_reviewed": originality_reviewed}
         verify_approval(owner_approval, owner_signature, expected,
                         os.getenv("YOUTUBE_OWNER_APPROVAL_PUBLIC_KEY_FILE", ""))
+        if not access_token:
+            try:
+                access_token = client.resolve_upload_access_token(access_token)
+            except RuntimeError:
+                return {"ok": False, "status": "BLOCKED_BY_POLICY",
+                        "failed_gates": ["YOUTUBE_OAUTH_REFRESH_FAILED"]}
         # human_approved is retained for compatibility but never authorizes a write.
         limit = 1
         request = PlatformPublishRequest(
