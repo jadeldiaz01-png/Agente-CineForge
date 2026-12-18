@@ -1,3 +1,4 @@
+# Manual OAuth verification only. This workflow never uploads media.
 name: Verify YouTube upload grant without publishing
 on:
   workflow_dispatch:
