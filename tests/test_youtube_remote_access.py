@@ -206,7 +206,8 @@ def test_real_mcp_asgi_read_only(monkeypatch, expanded):
         assert response.json().get("error") or response.json()["result"].get("isError")
 
 
-def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path):
+@pytest.mark.parametrize("grant", ["match", "wrong_channel", "unavailable"])
+def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path, grant):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     from meta_facebook_mcp_publisher import youtube_mcp_server, youtube_readonly
@@ -218,7 +219,13 @@ def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path):
         AccessVerifier, "__call__", lambda self, assertion: assertion == "verified-test-token"
     )
     monkeypatch.setattr(youtube_mcp_server, "_load_secret_file", lambda: None)
-    monkeypatch.setattr(youtube_mcp_server, "_configured_client", lambda: (object(), channel, ""))
+    def writer_channel_info(token, expected):
+        assert token == "" and expected == channel
+        if grant == "unavailable":
+            raise RuntimeError("internal provider detail")
+        return {"channel_id": channel if grant == "match" else "UC" + "x" * 22}
+    writer = SimpleNamespace(get_channel_info=writer_channel_info)
+    monkeypatch.setattr(youtube_mcp_server, "_configured_client", lambda: (writer, channel, ""))
     monkeypatch.setattr(
         youtube_readonly, "channel_info", lambda channel_id: {"channel_id": channel_id}
     )
@@ -252,6 +259,11 @@ def test_remote_private_upload_is_opt_in_and_owner_gated(monkeypatch, tmp_path):
                "MCP-Protocol-Version": "2025-03-26"}
     def message(method, params=None):
         return {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+
+    if grant != "match":
+        with pytest.raises(ValueError, match="verify the writer OAuth channel"):
+            build_app()
+        return
 
     with TestClient(build_app(), base_url="https://" + PUBLIC_HOST) as client:
         init = message("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -300,3 +312,24 @@ def test_expanded_origin_requires_dedicated_credentials(monkeypatch):
     monkeypatch.delenv("YOUTUBE_READ_OAUTH_REFRESH_TOKEN", raising=False)
     with pytest.raises(ValueError, match="dedicated OAuth"):
         build_app()
+
+
+def test_read_only_origin_loads_config_from_file(monkeypatch, tmp_path):
+    from meta_facebook_mcp_publisher import youtube_mcp_server as writer
+    from meta_facebook_mcp_publisher.youtube_remote_access import build_app
+
+    for k in ("YOUTUBE_CHANNEL_ID", "YOUTUBE_READ_OAUTH_CLIENT_ID",
+              "YOUTUBE_READ_OAUTH_CLIENT_SECRET", "YOUTUBE_READ_OAUTH_REFRESH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", ISSUER)
+    monkeypatch.setenv("CF_ACCESS_AUD", AUD)
+    monkeypatch.setenv("CF_ACCESS_OWNER_EMAIL", EMAIL)
+    monkeypatch.setenv("YOUTUBE_REMOTE_UPLOAD_ENABLED", "false")
+    monkeypatch.setattr(writer, "_env_file_loaded", False)
+    cfg = tmp_path / "reader.env"
+    cfg.write_text("YOUTUBE_CHANNEL_ID=UC" + "z" * 22 + chr(10) +
+                   "YOUTUBE_READ_OAUTH_CLIENT_ID=fixture-client" + chr(10) +
+                   "YOUTUBE_READ_OAUTH_CLIENT_SECRET=fixture-secret" + chr(10) +
+                   "YOUTUBE_READ_OAUTH_REFRESH_TOKEN=fixture-refresh" + chr(10))
+    monkeypatch.setenv("YOUTUBE_ENV_FILE", str(cfg))
+    assert build_app() is not None

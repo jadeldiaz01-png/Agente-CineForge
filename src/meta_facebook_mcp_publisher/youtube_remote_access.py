@@ -159,12 +159,13 @@ def build_app():
     read_annotations = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
     upload_enabled = _enabled("YOUTUBE_REMOTE_UPLOAD_ENABLED")
     running_release = os.environ.get("CINEFORGE_RELEASE_SHA", "").strip()
-    if upload_enabled:
-        from . import youtube_mcp_server as writer
+    from . import youtube_mcp_server as writer
 
-        # Keep read and write grants separate. The upload path still requires the exact,
-        # one-use owner signature checked by youtube_mcp_server.upload_youtube_video.
-        writer._load_secret_file()
+    # Keep the release pin and the remote-upload opt-in tied to the service
+    # environment, but load shared configuration for both startup paths.
+    writer._load_secret_file()
+    if upload_enabled:
+        # The upload path still requires the exact, one-use owner signature.
         if not _enabled("YOUTUBE_PUBLISHING_ENABLED"):
             raise ValueError(
                 "YOUTUBE_PUBLISHING_ENABLED must be explicitly enabled for the remote upload lane."
@@ -202,9 +203,19 @@ def build_app():
             raise ValueError("YOUTUBE_ALLOWED_VIDEO_DIR must be an existing protected directory.")
         # Require the pre-provisioned persistent ledger; never create it here.
         writer._ledger_path()
-        _, writer_channel, _ = writer._configured_client()
-        if writer_channel != channel:
-            raise ValueError("The upload OAuth grant channel does not match YOUTUBE_CHANNEL_ID.")
+        read_refresh = os.environ.get("YOUTUBE_READ_OAUTH_REFRESH_TOKEN", "").strip()
+        write_refresh = os.environ["YOUTUBE_OAUTH_REFRESH_TOKEN"].strip()
+        if not read_refresh or read_refresh == write_refresh:
+            raise ValueError("Use distinct OAuth grants for reading and uploading.")
+        client, writer_channel, access_token = writer._configured_client()
+        try:
+            if writer_channel != channel or client.get_channel_info(access_token, channel).get(
+                "channel_id"
+            ) != channel:
+                raise ValueError("Unexpected channel.")
+        except Exception:
+            # Do not include provider exception data (which might contain secrets).
+            raise ValueError("Could not verify the writer OAuth channel at startup.") from None
 
     enabled = _enabled("YOUTUBE_EXTRA_READ_TOOLS_ENABLED")
     channel = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
