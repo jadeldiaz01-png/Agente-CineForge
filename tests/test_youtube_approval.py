@@ -32,7 +32,9 @@ def attempt(monkeypatch, tmp_path):
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(mcp, "_load_secret_file", lambda: None)
     service = Mock()
-    def pretend_upload(req):
+    service.prepare_upload.return_value.access_token = "offline-only"
+    def pretend_upload(req, *, prepared):
+        assert prepared is service.prepare_upload.return_value
         assert req.video_path != a
         assert req.video_path.read_bytes() == b"synthetic-video-fixture"
         return Mock(status="CONFIRMED", remote_id="d"*11, ok=True, error=None)
@@ -129,3 +131,39 @@ def test_public_is_separately_enabled_and_signed(attempt, monkeypatch):
     with pytest.raises(ValueError, match="already used"):
         invoke(attempt, privacy_status="public")
     attempt[3].publish_video.assert_called_once()
+
+
+def test_public_upload_refreshes_missing_access_token_after_owner_approval(attempt, monkeypatch):
+    _, approval, _, client, _ = attempt
+    monkeypatch.setenv("YOUTUBE_MCP_PUBLIC_UPLOAD_ENABLED", "true")
+    monkeypatch.setenv("YOUTUBE_PUBLIC_POSTING_AUDITED", "true")
+    monkeypatch.setattr(mcp, "_configured_client", lambda: (client, CHAN, ""))
+    client.prepare_upload.return_value.access_token = "renewed-fixture-access-token"
+    approval.update(action="youtube.public_upload", privacy_status="public")
+    assert invoke(attempt, privacy_status="public")["ok"]
+    client.prepare_upload.assert_called_once_with("", CHAN)
+    assert client.publish_video.call_args.args[0].access_token == "renewed-fixture-access-token"
+    with pytest.raises(ValueError, match="already used"):
+        invoke(attempt, privacy_status="public")
+    client.publish_video.assert_called_once()
+
+
+def test_refresh_failure_does_not_consume_owner_approval(attempt, monkeypatch, tmp_path):
+    _, _, _, client, _ = attempt
+    monkeypatch.setattr(mcp, "_configured_client", lambda: (client, CHAN, ""))
+    client.prepare_upload.side_effect = RuntimeError("fixture private detail")
+    result = invoke(attempt)
+    assert result["failed_gates"] == ["YOUTUBE_UPLOAD_PREFLIGHT_FAILED"]
+    assert "fixture private detail" not in repr(result)
+    assert (tmp_path / "local.db").stat().st_size == 0
+    client.publish_video.assert_not_called()
+
+
+def test_bad_owner_approval_never_requests_refresh(attempt, monkeypatch):
+    options, _, _, client, _ = attempt
+    monkeypatch.setattr(mcp, "_configured_client", lambda: (client, CHAN, ""))
+    options["title"] = "Not approved"
+    with pytest.raises(ValueError, match="does not match"):
+        invoke(attempt)
+    client.prepare_upload.assert_not_called()
+    client.publish_video.assert_not_called()

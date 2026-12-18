@@ -184,6 +184,12 @@ def upload_youtube_video(
                     "originality_reviewed": originality_reviewed}
         verify_approval(owner_approval, owner_signature, expected,
                         os.getenv("YOUTUBE_OWNER_APPROVAL_PUBLIC_KEY_FILE", ""))
+        try:
+            prepared = client.prepare_upload(access_token, channel_id)
+        except RuntimeError:
+            return {"ok": False, "status": "BLOCKED_BY_POLICY",
+                    "failed_gates": ["YOUTUBE_UPLOAD_PREFLIGHT_FAILED"]}
+        access_token = prepared.access_token
         # human_approved is retained for compatibility but never authorizes a write.
         limit = 1
         request = PlatformPublishRequest(
@@ -199,7 +205,7 @@ def upload_youtube_video(
         if not decision.allowed:
             return {"ok": False, "status": "BLOCKED_BY_POLICY", "failed_gates": list(decision.failed_gates)}
         _reserve_attempt(idempotency_key, channel_id, limit)
-        result = client.publish_video(request)
+        result = client.publish_video(request, prepared=prepared)
         _finish_attempt(idempotency_key, result.status, result.remote_id)
         return {
             "ok": result.ok, "status": result.status, "channel_id": channel_id,
