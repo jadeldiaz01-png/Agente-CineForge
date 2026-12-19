@@ -55,6 +55,24 @@ jobs:
 
       - name: Run unit integration and adversarial tests
         run: python -m pytest -q
+      - name: Run batch pilot experiments without network
+        run: |
+          python - <<'PY'
+          import socket
+          import sys
+          import unittest
+          def restrict(event, args):
+              if event == "socket.__new__" and args[1] != socket.AF_UNIX:
+                  raise PermissionError("Network is disabled for batch pilot tests")
+              if event in {"subprocess.Popen", "os.system"}:
+                  raise PermissionError("Child processes are disabled for batch pilot tests")
+          sys.addaudithook(restrict)
+          suite = unittest.defaultTestLoader.discover("experiments/youtube-batch-pilot")
+          if suite.countTestCases() < 22:
+              raise SystemExit("Batch pilot suite incomplete")
+          result = unittest.TextTestRunner(verbosity=1).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
 
       - name: Require immutable third-party Actions
         run: |
