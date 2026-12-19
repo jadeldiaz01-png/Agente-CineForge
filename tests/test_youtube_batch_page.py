@@ -58,7 +58,9 @@ def page(tmp_path):
                                 HTTP_CF_ACCESS_JWT_ASSERTION=token if auth else "",
                                 HTTP_ORIGIN=origin, CONTENT_LENGTH=str(len(raw)),
                                 CONTENT_TYPE="application/x-www-form-urlencoded", **{"wsgi.input": BytesIO(raw)}),
-                            lambda status, headers: result.append(status)))
+                            lambda status, headers: (result.append(status),
+                                                     result.append(dict(headers)))))
+        assert result[1]["Referrer-Policy"] == "same-origin"
         found = re.search(rb"value='([A-Za-z0-9_-]{43})'", body)
         return int(result[0][:3]), body, found[1].decode() if found else None
 
@@ -85,6 +87,8 @@ def test_other_identity_and_origin_cannot_approve(page):
     assert request(audience="x"*64)[0] == 403
     _, _, nonce = request()
     assert request("POST", nonce=nonce, origin="https://other.example.com")[0] == 403
+    assert request("POST", nonce=nonce, origin="null")[0] == 403
+    assert request("POST", nonce=nonce, origin="")[0] == 403
     assert not calls
 
 
