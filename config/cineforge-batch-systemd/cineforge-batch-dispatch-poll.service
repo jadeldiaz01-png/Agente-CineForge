@@ -1,0 +1,21 @@
+[Unit]
+Description=Deliver committed CineForge approvals to the local inbox
+ConditionPathExists=/etc/cineforge-batch/enable-dispatch-poll
+[Service]
+Type=oneshot
+User=cineforge-dispatch
+Group=cineforge-batch
+UMask=0027
+Environment=PYTHONPATH=/opt/cineforge-batch/src PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/cineforge-batch/dispatch.env
+ExecStart=/usr/bin/python3 -B -m meta_facebook_mcp_publisher.youtube_batch_dispatch_poll
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/lib/cineforge-batch/approval
+ReadWritePaths=/var/lib/cineforge-batch/inbox
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+TimeoutStartSec=30s
