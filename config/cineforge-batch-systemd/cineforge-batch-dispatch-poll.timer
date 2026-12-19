@@ -1,0 +1,10 @@
+[Unit]
+Description=Check committed CineForge approvals every minute
+ConditionPathExists=/etc/cineforge-batch/enable-dispatch-poll
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+Unit=cineforge-batch-dispatch-poll.service
+[Install]
+WantedBy=timers.target
