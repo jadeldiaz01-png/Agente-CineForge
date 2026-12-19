@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll the approved CineForge inbox
+ConditionPathExists=/etc/cineforge-batch/enable-publish
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+Unit=cineforge-batch-publish.service
+
+[Install]
+WantedBy=timers.target

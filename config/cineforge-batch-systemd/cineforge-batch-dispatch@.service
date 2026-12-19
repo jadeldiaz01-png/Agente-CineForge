@@ -1,0 +1,18 @@
+[Unit]
+Description=Deliver explicitly approved CineForge lot %i to the local inbox
+ConditionPathExists=/etc/cineforge-batch/enable-dispatch
+
+[Service]
+Type=oneshot
+User=cineforge-dispatch
+Group=cineforge-batch
+UMask=0027
+EnvironmentFile=/etc/cineforge-batch/dispatch.env
+ExecStart=/opt/cineforge-batch/venv/bin/python -m meta_facebook_mcp_publisher.youtube_batch_dispatch %i
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cineforge-batch/inbox
+PrivateNetwork=true
+PrivateTmp=yes
+PrivateDevices=yes
