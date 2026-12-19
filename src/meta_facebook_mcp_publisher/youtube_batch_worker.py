@@ -11,6 +11,7 @@ from .gates import evaluate_platform_publish_gates
 from .models import Platform,PlatformPublishRequest
 from .youtube_batch_approval import validate_receipt
 from .youtube_batch_media import stage_verified_item
+from .youtube_batch_reconcile import Readback, check_recorded_public
 
 @dataclass(frozen=True)
 class WorkerConfig:
@@ -64,12 +65,19 @@ def run_approved_item(*,config:WorkerConfig,receipt:bytes,proof:bytes,item_id:st
             except (OSError,ValueError):
                 reservation.finish(item_id,"CANCELED_BEFORE_SEND",None)
                 return "canceled"
+            remote=None
             try:
                 ans=client.publish_video(req,prepared=ready)
                 remote=ans.remote_id
-                status="CONFIRMED" if ans.ok is True and ans.status=="CONFIRMED" and isinstance(remote,str) and re.fullmatch(r"[A-Za-z0-9_-]{11}",remote) else "UNKNOWN"
+                if not isinstance(remote,str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",remote):
+                    remote=None
+                status="UNKNOWN"
+                if ans.ok is True and ans.status=="CONFIRMED" and remote is not None:
+                    readback=check_recorded_public(ready.service.videos(),recorded_id=remote,expected_channel=config.channel)
+                    if readback is Readback.CONFIRMED:
+                        status="CONFIRMED"
             except Exception:
-                remote,status=None,"UNKNOWN"
+                status="UNKNOWN"
             # No retry on uncertainty. A failed ledger write leaves the reservation pending.
             try:
                 reservation.finish(item_id,status,remote)

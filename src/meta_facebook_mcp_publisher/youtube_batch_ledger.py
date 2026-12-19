@@ -77,3 +77,24 @@ class SharedBatchLedger:
                              AND status='IN_PROGRESS' AND EXISTS(SELECT 1 FROM youtube_batch_attempts WHERE item_id=?)""",
                              (status,video_id,item_id,item_id)).rowcount
             if count!=1:raise ValueError("Missing reservation or terminal state.")
+
+    def reconcile(self, *, item_id: str, channel: str, read_public):
+        """Confirm an unresolved batch row, never reserve or re-send an upload."""
+        with closing(self._open()) as db:
+            row=db.execute("""SELECT u.video_id FROM youtube_uploads AS u
+                            JOIN youtube_batch_attempts AS a ON u.idempotency_key=a.item_id
+                            WHERE u.idempotency_key=? AND u.channel_id=? AND u.status='UNKNOWN'""",(item_id,channel)).fetchone()
+        if not row or not isinstance(row[0],str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",row[0]):
+            return "hold"
+        video_id=row[0]
+        try:
+            if read_public(video_id,channel) is not True:
+                return "hold"
+        except Exception:
+            return "hold"
+        with closing(self._open()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            updated=db.execute("""UPDATE youtube_uploads SET status='CONFIRMED'
+                WHERE idempotency_key=? AND channel_id=? AND video_id=? AND status='UNKNOWN'
+                AND EXISTS(SELECT 1 FROM youtube_batch_attempts WHERE item_id=?)""",(item_id,channel,video_id,item_id)).rowcount
+            return "confirmed" if updated==1 else "hold"

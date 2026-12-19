@@ -21,7 +21,11 @@ class Cases(TestCase):
                  items=[dict(id=self.item,sha256=sha256(b"fixture").hexdigest(),bytes=7,metadata_sha256=sha256(canonical(self.meta)).hexdigest(),not_before=110)])
         self.raw=canonical(doc)
         self.client=Mock()
-        self.client.prepare_upload.return_value=SimpleNamespace(channel_id="chan",access_token="fixture")
+        self.video_service=Mock()
+        self.video_service.videos.return_value.list.return_value.execute.return_value={"items":[
+            {"id":"fixtureID01","snippet":{"channelId":"chan"},"status":{"privacyStatus":"public","uploadStatus":"processed"},
+             "processingDetails":{"processingStatus":"succeeded"}}]}
+        self.client.prepare_upload.return_value=SimpleNamespace(channel_id="chan",access_token="fixture",service=self.video_service)
         self.client.publish_video.return_value=SimpleNamespace(ok=True,status="CONFIRMED",remote_id="fixtureID01")
         self.ledger=Mock();self.ledger.reserve.return_value="reserved"
     def send(self,**overrides):
@@ -55,3 +59,8 @@ class Cases(TestCase):
         self.ledger.reserve.return_value="paused_for_reconciliation"
         self.assertEqual(self.send(),"paused_for_reconciliation")
         self.client.publish_video.assert_called_once()
+    def test_processing_receipt_keeps_id_but_does_not_release(self):
+        x=self.video_service.videos.return_value.list.return_value.execute.return_value["items"][0]
+        x["processingDetails"]["processingStatus"]="processing"
+        self.assertEqual(self.send(),"unknown")
+        self.ledger.finish.assert_called_with(self.item,"UNKNOWN","fixtureID01")
