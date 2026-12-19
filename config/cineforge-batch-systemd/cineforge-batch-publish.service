@@ -1,0 +1,19 @@
+[Unit]
+Description=Poll CineForge protected upload inbox
+ConditionPathExists=/etc/cineforge-batch/enable-publish
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=cineforge-publisher
+Group=cineforge-batch
+UMask=0027
+EnvironmentFile=/etc/cineforge-batch/publish.env
+ExecStart=/opt/cineforge-batch/venv/bin/python -m meta_facebook_mcp_publisher.youtube_batch_runner
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cineforge-batch/ledger
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

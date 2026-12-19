@@ -1,0 +1,22 @@
+[Unit]
+Description=CineForge owner-only browser approval
+ConditionPathExists=/etc/cineforge-batch/enable-approval
+After=network-online.target
+
+[Service]
+Type=simple
+User=cineforge-approval
+Group=cineforge-batch
+UMask=0027
+EnvironmentFile=/etc/cineforge-batch/approval.env
+LoadCredential=transit-token:/etc/cineforge-batch/transit-token
+ExecStart=/opt/cineforge-batch/venv/bin/python -m meta_facebook_mcp_publisher.youtube_batch_service
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cineforge-batch/approval
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=5s
