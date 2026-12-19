@@ -11,7 +11,7 @@ def legacy_from_source():
     names={"_ledger_path","_open_ledger","_reserve_attempt","_finish_attempt"}
     file=Path(__file__).resolve().parents[2]/"src/meta_facebook_mcp_publisher/youtube_mcp_server.py"
     source=(file if file.is_file() else Path("source.py")).read_bytes()
-    if hashlib.sha1(b"blob "+str(len(source)).encode()+bytes([0])+source).hexdigest()!="14698247b9a5c3a0e54c762244e1a4d456432948":
+    if hashlib.sha1(b"blob "+str(len(source)).encode()+bytes([0])+source).hexdigest()!="2e8c6f4ffdae6425feda188995b37bcf7b168475":
         raise AssertionError("unexpected version of the legacy ledger")
     tree=ast.parse(source)
     scope=globals().copy()
